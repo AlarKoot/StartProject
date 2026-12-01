@@ -1,0 +1,58 @@
+{
+  "template_folder": "C:\\Users\\Alar\\AppData\\Local\\Microsoft\\PowerToys\\NewPlus\\Templates\\0000000",
+  "destination_folder": "C:\\_Work",
+  "existing_files_folder": "C:\\_Existing files",
+  "message_subfolder": "__",
+  "client_names": {
+    "Koopia Niini & Rauam": "koopianiini",
+    "Agenda Public Relations": "agenda",
+    "ek": "etiketikeskus",
+    "Makro Trade Baltic OÜ": "makrotrade",
+    "Makro Trade Baltic OU": "makrotrade",
+    "TALLINNA RAAMATUTRÜKIKOJA": "trtk",
+    "tallinna raamatutrükikoda": "trtk",
+    "Chemi Pharm": "chemipharm",
+    "HTM Karolin": "htmkarolin",
+    "Joon Trage": "joon",
+    "JOON/MARKO": "joon",
+    "Lemon Print tellimus number": "lemon",
+    "trage": "joon",
+    "metroprint systems": "metroprint",
+    "think print": "thinkprint",
+    "Lammatarra": "lammtarra",
+    "Wender": "wendre",
+    "Lemon Print": "lemon",
+    "Abel Goup": "abel",
+    "Abel Grupp": "abel",
+    "Food Froce": "foodforce",
+    "Sauna Flow": "saunashark",
+    "Ellington Print": "ellington",
+    "Tarplani Kaubandus": "tarplan",
+    "Kroonpakk": "kroonpress",
+    "Katrin": "joon",
+    "Keisri Köök": "keisrikook",
+    "SMARTFOOD EXPRESS OU": "smartfood",
+    "sler A4 bez pe4ati": "sler",
+    "FRESHREX GROUP": "freshrex"
+  },
+  "client_name_exceptions": {
+    "starts_with": {
+      "joon": "joon"
+    }
+  },
+  "client_name_suffixes": [
+    "OÜ",
+    "OU",
+    "Oy",
+    "AS",
+    "SIA",
+    "AB",
+    "LLC",
+    "Ltd",
+    "Inc",
+    "GmbH",
+    "S.r.l."
+  ],
+  "read_message_data_by_default": true,
+  "open_message_subfolder_after_creation": true
+}
