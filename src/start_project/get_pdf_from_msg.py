@@ -30,7 +30,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 OVERLAY_PATTERN = re.compile(r"^(.*?)\s+\(OVERLAY\s+(.+?)\)\s*$", re.IGNORECASE)
 LETTER_NUMBER_PATTERN = re.compile(r"\blk\d+\b", re.IGNORECASE)
-QUANTITY_SETTINGS_FILE = Path(__file__).with_name("message_settings.json")
+QUANTITY_SETTINGS_FILE = Path(__file__).with_name("settings.json")
 NETWORK_PATH_PATTERN = re.compile(
     r"""(?<!\w)(\\\\[^\\/\s<>"']+(?:\\[^\\/\s<>"']+)+)"""
 )

@@ -1,0 +1,2 @@
+[console_scripts]
+start-project = start_project.start_project:cli

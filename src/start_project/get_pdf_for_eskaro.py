@@ -13,11 +13,11 @@ from typing import Any, Literal, cast
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
-SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eskaro_settings.json")
+SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
 FTP_KEYRING_SERVICE = "eskaro"
 FTP_KEYRING_USERNAME_KEY = "ftp_username"
 FTP_KEYRING_PASSWORD_KEY = "ftp_password"
-QUANTITY_SETTINGS_FILE = Path(__file__).with_name("message_settings.json")
+QUANTITY_SETTINGS_FILE = Path(__file__).with_name("settings.json")
 
 
 class FtpCredentialsError(RuntimeError):
@@ -90,14 +90,7 @@ def normalize_quantity(value: str, product_code: str) -> str:
 
 
 def resolve_settings_file() -> str:
-    candidates = [
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "eskaro_settings.json"),
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "ftp_settings.json"),
-    ]
-    for candidate in candidates:
-        if os.path.exists(candidate):
-            return candidate
-    return candidates[0]
+    return SETTINGS_FILE
 
 
 def load_ftp_settings(settings_path: str | None = None) -> dict[str, object]:

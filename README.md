@@ -18,9 +18,7 @@ Drag an Outlook message onto `start_project.bat`, or run:
 .venv\Scripts\python.exe -m start_project "C:\path\to\order.msg"
 ```
 
-The project settings are in `src/start_project/settings.json`. The supporting
-message-processing and PDF-hash tools use the JSON settings beside their
-modules in `src/start_project/`.
+All application settings are in `src/start_project/settings.json`.
 
 ## Layout
 

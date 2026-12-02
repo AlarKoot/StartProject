@@ -44,16 +44,16 @@ def read_existing_files_path(config_path: Path = EXISTING_FILES_CONFIG) -> Path:
     try:
         settings: object = json.loads(config_path.read_text(encoding="utf-8"))
     except OSError as error:
-        raise ValueError(f"Could not read hash settings '{config_path}': {error}") from error
+        raise ValueError(f"Could not read settings '{config_path}': {error}") from error
     except json.JSONDecodeError as error:
-        raise ValueError(f"Invalid JSON in hash settings '{config_path}': {error}") from error
+        raise ValueError(f"Invalid JSON in settings '{config_path}': {error}") from error
 
     if not isinstance(settings, dict):
-        raise ValueError(f"Hash settings file must contain a JSON object: {config_path}")
+        raise ValueError(f"Settings file must contain a JSON object: {config_path}")
     configured_path = settings.get("existing_files_folder")
     if not isinstance(configured_path, str) or not configured_path.strip():
         raise ValueError(
-            f"Hash settings must contain a non-empty 'existing_files_folder': {config_path}"
+            f"Settings must contain a non-empty 'existing_files_folder': {config_path}"
         )
 
     archive_path = Path(configured_path.strip()).expanduser()
