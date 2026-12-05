@@ -17,3 +17,4 @@ src/start_project.egg-info/dependency_links.txt
 src/start_project.egg-info/entry_points.txt
 src/start_project.egg-info/requires.txt
 src/start_project.egg-info/top_level.txt
+tests/test_get_pdf_from_msg.py
