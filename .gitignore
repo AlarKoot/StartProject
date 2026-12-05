@@ -4,3 +4,15 @@
 *.eml
 *.zip
 *.eps
+
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
