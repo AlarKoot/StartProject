@@ -364,7 +364,7 @@ class SettingsTab(QWidget):
         self._show_status("Settings loaded")
 
     def save_settings(self) -> None:
-        values = {
+        values: dict[str, object] = {
             key: field.text().strip()
             for key, field in self.path_fields.items()
         }

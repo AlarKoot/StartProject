@@ -1,7 +1,12 @@
+<<<<<<< HEAD
 import json
 import os
 from pathlib import Path
 from unittest.mock import patch
+=======
+import os
+from pathlib import Path
+>>>>>>> f61f20ad5416bc35f948e902b00a10a645c6f359
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -11,6 +16,7 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtWidgets import QApplication
 
+<<<<<<< HEAD
 from start_project.gui import (
     App,
     MessageDropArea,
@@ -39,6 +45,9 @@ def ftp_settings_data() -> dict[str, object]:
             "logging": "Off",
         },
     }
+=======
+from start_project.gui import App, MessageDropArea
+>>>>>>> f61f20ad5416bc35f948e902b00a10a645c6f359
 
 
 @pytest.fixture(scope="module")
@@ -130,6 +139,7 @@ def test_unsupported_drop_clears_previous_selection(
     assert not window.create_button.isEnabled()
     assert "Outlook" in window.status.text()
     window.close()
+<<<<<<< HEAD
 
 
 def test_settings_tab_updates_editable_settings_and_preserves_other_values(
@@ -312,3 +322,5 @@ def test_worker_processes_attachments_in_configured_folder(
             f"{project_folder / '__' / '__ original files'}",
         )
     ]
+=======
+>>>>>>> f61f20ad5416bc35f948e902b00a10a645c6f359
