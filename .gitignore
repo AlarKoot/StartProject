@@ -1,1 +1,6 @@
-src/start_project/GetPdfForEskaro.log
+*.log
+*.pdf
+*.msg
+*.eml
+*.zip
+*.eps

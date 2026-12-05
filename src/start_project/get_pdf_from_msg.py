@@ -17,6 +17,7 @@ import unicodedata
 import zipfile
 from collections import defaultdict
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable, cast
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -32,7 +33,7 @@ OVERLAY_PATTERN = re.compile(r"^(.*?)\s+\(OVERLAY\s+(.+?)\)\s*$", re.IGNORECASE)
 LETTER_NUMBER_PATTERN = re.compile(r"\blk\d+\b", re.IGNORECASE)
 QUANTITY_SETTINGS_FILE = Path(__file__).with_name("settings.json")
 NETWORK_PATH_PATTERN = re.compile(
-    r"""(?<!\w)(\\\\[^\\/\s<>"']+(?:\\[^\\/\s<>"']+)+)"""
+    r"""(?<!\w)(\\\\[^\\/\r\n<>"']+(?:\\[^\\/\r\n<>"']+)+)"""
 )
 URL_PATTERN = re.compile(r"""https?://[^\s<>"']+""", re.IGNORECASE)
 WETRANSFER_PATH_PATTERN = re.compile(
@@ -50,6 +51,9 @@ ESKARO_SUBJECT_PATTERN = re.compile(
     r"^\s*\d{7}(?!\d)\s*(?:[-–—]\s*)?eskaro\b",
     re.IGNORECASE,
 )
+FUZZY_MATCH_MIN_SCORE = 0.88
+FUZZY_MATCH_MIN_MARGIN = 0.08
+FUZZY_SUGGESTION_MIN_SCORE = 0.72
 
 
 @dataclass(frozen=True)
@@ -131,6 +135,29 @@ def normalize_name(value: str) -> str:
     value = unicodedata.normalize("NFKD", value)
     value = "".join(character for character in value if not unicodedata.combining(character))
     return re.sub(r"[^a-z0-9]", "", value.casefold())
+
+
+def fuzzy_name_similarity(first: str, second: str) -> float:
+    normalized_first = normalize_name(first)
+    normalized_second = normalize_name(second)
+    if min(len(normalized_first), len(normalized_second)) < 8:
+        return 0.0
+    return SequenceMatcher(
+        None,
+        normalized_first,
+        normalized_second,
+        autojunk=False,
+    ).ratio()
+
+
+def product_name_similarity(first: str, second: str) -> float:
+    return max(
+        fuzzy_name_similarity(first, second),
+        fuzzy_name_similarity(
+            LETTER_NUMBER_PATTERN.sub("", first),
+            LETTER_NUMBER_PATTERN.sub("", second),
+        ),
+    )
 
 
 def base_pdf_stem(path: Path, patterns: QuantityPatterns) -> str:
@@ -296,6 +323,25 @@ def find_pdf(
     ]
     if len(fallback) == 1:
         return fallback[0]
+
+    fuzzy_matches = sorted(
+        [
+            (product_name_similarity(name, base_pdf_stem(pdf, patterns)), pdf)
+            for pdf in pdfs
+        ],
+        key=lambda match: match[0],
+    )
+    if fuzzy_matches:
+        best_score, best_pdf = fuzzy_matches[-1]
+        runner_up_score = fuzzy_matches[-2][0] if len(fuzzy_matches) > 1 else 0.0
+        if (
+            best_score >= FUZZY_MATCH_MIN_SCORE
+            and best_score - runner_up_score >= FUZZY_MATCH_MIN_MARGIN
+        ):
+            print(
+                f"Fuzzy match ({best_score:.0%}): {name} -> {best_pdf.name}"
+            )
+            return best_pdf
     return None
 
 
@@ -304,7 +350,8 @@ def possible_order_matches(
     unmatched: dict[int, tuple[OrderLine, str]],
     patterns: QuantityPatterns,
 ) -> set[int]:
-    filename = normalize_name(base_pdf_stem(pdf, patterns))
+    raw_filename = base_pdf_stem(pdf, patterns)
+    filename = normalize_name(raw_filename)
     if not filename:
         return set()
 
@@ -315,10 +362,27 @@ def possible_order_matches(
     }
     if suffix_matches:
         return suffix_matches
-    return {
+    substring_matches = {
         row_id
         for row_id, (_, name) in unmatched.items()
         if (normalized := normalize_name(name)) and normalized in filename
+    }
+    if substring_matches:
+        return substring_matches
+
+    fuzzy_scores = {
+        row_id: product_name_similarity(raw_filename, name)
+        for row_id, (_, name) in unmatched.items()
+    }
+    if not fuzzy_scores:
+        return set()
+    best_score = max(fuzzy_scores.values())
+    if best_score < FUZZY_SUGGESTION_MIN_SCORE:
+        return set()
+    return {
+        row_id
+        for row_id, score in fuzzy_scores.items()
+        if best_score - score < FUZZY_MATCH_MIN_MARGIN
     }
 
 
@@ -339,7 +403,7 @@ def choose_order_for_pdf(
     row_ids = list(unmatched)
     for number, row_id in enumerate(row_ids, start=1):
         order, name = unmatched[row_id]
-        marker = " [filename-ending candidate]" if row_id in possible_matches else ""
+        marker = " [filename candidate]" if row_id in possible_matches else ""
         print(
             f"  {number}. {order.quantity} {patterns.destination} - {name} "
             f"(message line {order.line_number}){marker}"
@@ -438,6 +502,7 @@ def save_attachments(
 def network_paths_from_body(body: str) -> list[Path]:
     paths: list[Path] = []
     seen: set[str] = set()
+    body = re.sub(r"[ \t]*<file://[^>]+>[ \t]*", " ", body, flags=re.IGNORECASE)
     for match in NETWORK_PATH_PATTERN.finditer(body):
         value = match.group(1).rstrip(".,;:")
         key = value.casefold()
@@ -944,6 +1009,10 @@ def process(message_path: Path, dry_run: bool) -> int:
     ]
     attachment_pdfs = list(pdfs)
     pdfs.extend(external_pdfs)
+    for network_path in network_paths:
+        pdfs.extend(
+            save_network_pdfs(network_path, message_path.parent, dry_run)
+        )
     if not pdfs:
         if external_files:
             print(
@@ -961,14 +1030,11 @@ def process(message_path: Path, dry_run: bool) -> int:
                 file=sys.stderr,
             )
             return 1
-        for network_path in network_paths:
-            pdfs.extend(save_network_pdfs(network_path, message_path.parent, dry_run))
-        if not pdfs:
-            print(
-                f"No PDF files found in the network folder(s) referenced by {message_path}.",
-                file=sys.stderr,
-            )
-            return 1
+        print(
+            f"No PDF files found in the network folder(s) referenced by {message_path}.",
+            file=sys.stderr,
+        )
+        return 1
     if external_pdfs and not attachment_pdfs and not network_paths:
         print(
             f"Downloaded {len(external_pdfs)} PDF file(s) from external link(s); "
