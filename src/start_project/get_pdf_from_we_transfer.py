@@ -14,7 +14,7 @@ import tempfile
 from typing import cast
 from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
-from zipfile import ZipFile, is_zipfile
+from zipfile import is_zipfile
 
 
 WETRANSFER_PATH_PATTERN = re.compile(
@@ -158,28 +158,7 @@ def download_transfer(link: str, output_dir: Path) -> list[Path]:
                 )
                 temporary_path.replace(archive_path)
                 downloaded_paths.append(archive_path)
-                with ZipFile(archive_path) as archive:
-                    for entry in archive.infolist():
-                        if (
-                            entry.is_dir()
-                            or Path(entry.filename.replace("\\", "/")).suffix.casefold()
-                            != ".pdf"
-                        ):
-                            continue
-                        pdf_path = available_path(
-                            output_dir,
-                            safe_filename(entry.filename),
-                        )
-                        with archive.open(entry) as source, pdf_path.open("wb") as target:
-                            shutil.copyfileobj(source, target)
-                        with pdf_path.open("rb") as pdf:
-                            if pdf.read(5) != b"%PDF-":
-                                pdf_path.unlink()
-                                raise ValueError(
-                                    f"WeTransfer archive entry is not a PDF: {entry.filename}"
-                                )
-                        downloaded_paths.append(pdf_path)
-                        print(f"Downloaded PDF from WeTransfer archive: {pdf_path.name}")
+                print(f"Downloaded WeTransfer archive: {archive_path.name}")
             else:
                 with temporary_path.open("rb") as downloaded:
                     is_pdf = downloaded.read(5) == b"%PDF-"

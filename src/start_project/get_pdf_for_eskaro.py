@@ -13,8 +13,22 @@ from typing import Any, Literal, cast
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
-SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
-FTP_KEYRING_SERVICE = "eskaro"
+if __package__:
+    from .ftp_settings import (
+        DEFAULT_FTP_SITE,
+        FTP_SETTINGS_FILE,
+        load_ftp_site_settings,
+    )
+else:
+    from ftp_settings import (
+        DEFAULT_FTP_SITE,
+        FTP_SETTINGS_FILE,
+        load_ftp_site_settings,
+    )
+
+FTP_SITE_NAME = DEFAULT_FTP_SITE
+SETTINGS_FILE = str(FTP_SETTINGS_FILE)
+FTP_KEYRING_SERVICE = FTP_SITE_NAME.casefold()
 FTP_KEYRING_USERNAME_KEY = "ftp_username"
 FTP_KEYRING_PASSWORD_KEY = "ftp_password"
 QUANTITY_SETTINGS_FILE = Path(__file__).with_name("settings.json")
@@ -90,51 +104,11 @@ def normalize_quantity(value: str, product_code: str) -> str:
 
 
 def resolve_settings_file() -> str:
-    return SETTINGS_FILE
+    return str(FTP_SETTINGS_FILE)
 
 
 def load_ftp_settings(settings_path: str | None = None) -> dict[str, object]:
-    if settings_path is None:
-        settings_path = resolve_settings_file()
-    if not os.path.exists(settings_path):
-        raise FileNotFoundError(f"FTP settings file not found: {settings_path}")
-
-    with open(settings_path, "r", encoding="utf-8") as settings_file:
-        settings: object = json.load(settings_file)
-
-    if not isinstance(settings, dict):
-        raise ValueError(f"FTP settings file must contain a JSON object: {settings_path}")
-    settings = cast(dict[str, object], settings)
-    if "username" in settings or "password" in settings:
-        raise ValueError(
-            "Remove plaintext FTP credentials from the settings file; "
-            f"store them in the keyring service '{FTP_KEYRING_SERVICE}'."
-        )
-
-    required_keys: dict[str, type[str] | type[int]] = {
-        "host": str,
-        "dir": str,
-        "timeout": int,
-        "retries": int,
-        "retry_delay": int,
-    }
-
-    missing_keys = [key for key in required_keys if key not in settings]
-    if missing_keys:
-        raise ValueError(
-            f"FTP settings file is missing required keys: {', '.join(missing_keys)}"
-        )
-
-    for key, expected_type in required_keys.items():
-        value: object = settings[key]
-        if not isinstance(value, expected_type):
-            raise TypeError(
-                f"FTP setting '{key}' must be of type {expected_type.__name__}, "
-                f"got {type(value).__name__}"
-            )
-
-    settings["path"] = settings.get("path", f"ftp://{settings['host']}/{settings['dir']}/")
-    return settings
+    return load_ftp_site_settings(settings_path or FTP_SETTINGS_FILE, FTP_SITE_NAME)
 
 
 FTP_SETTINGS = load_ftp_settings()
@@ -1134,9 +1108,13 @@ if __name__ == "__main__":
         output_dir = args[1]
         order_file = resolve_order_file(args[2])
         if os.path.splitext(order_file)[1].casefold() == ".msg":
-            print("A custom output directory is not supported for Outlook message files.")
-            LOGGER.warning("Custom output directory is unsupported for Outlook message files")
-            raise SystemExit(2)
+            LOGGER.info(
+                "Using requested output directory %s for Outlook order message",
+                output_dir,
+            )
+            raise SystemExit(
+                0 if download_files_from_list(order_file, output_dir=output_dir) else 1
+            )
         LOGGER.info("Using requested output directory %s", output_dir)
         raise SystemExit(
             0 if download_files_from_list(order_file, output_dir=output_dir) else 1

@@ -1,8 +1,11 @@
+from email.message import EmailMessage
+from io import BytesIO
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from start_project import get_pdf_from_msg
 
@@ -89,19 +92,103 @@ class NetworkPathTests(unittest.TestCase):
                     return_value=([message_directory / "order.pdf"], {}),
                 ),
                 patch.object(get_pdf_from_msg, "create_network_shortcut"),
+                patch.object(
+                    get_pdf_from_msg,
+                    "load_settings",
+                    return_value={
+                        "save_message_path": "__",
+                        "save_attachments_path": r"__\__ original files",
+                        "download_file_types": [".pdf"],
+                        "extract_archives": False,
+                    },
+                ),
             ):
                 with patch.object(
                     get_pdf_from_msg,
-                    "save_network_pdfs",
+                    "save_network_files",
                     return_value=[],
-                ) as save_network_pdfs:
+                ) as save_network_files:
                     get_pdf_from_msg.process(message_path, dry_run=True)
 
-            save_network_pdfs.assert_called_once_with(
+            save_network_files.assert_called_once_with(
                 network_path,
-                message_directory,
+                message_directory / "__" / "__ original files",
                 True,
+                [".pdf"],
             )
+
+    def test_process_eml_saves_attachments_downloads_and_archive_contents(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            project_directory = Path(temporary_directory) / "project"
+            message_directory = project_directory / "__"
+            message_directory.mkdir(parents=True)
+            message_path = message_directory / "order.eml"
+
+            archive_contents = BytesIO()
+            with ZipFile(archive_contents, "w") as archive:
+                archive.writestr("source/order.pdf", b"pdf in archive")
+                archive.writestr("ignored.txt", b"not allowed")
+
+            email = EmailMessage()
+            email.set_content("Please download https://example.test/remote.pdf")
+            email.add_attachment(
+                archive_contents.getvalue(),
+                maintype="application",
+                subtype="zip",
+                filename="design.zip",
+            )
+            message_path.write_bytes(email.as_bytes())
+
+            def download_links(
+                links: list[str],
+                output_directory: Path,
+                file_types: list[str],
+                dry_run: bool,
+            ) -> tuple[int, list[Path]]:
+                self.assertEqual(links, ["https://example.test/remote.pdf"])
+                self.assertEqual(file_types, [".pdf", ".zip"])
+                self.assertFalse(dry_run)
+                output_directory.mkdir(parents=True, exist_ok=True)
+                downloaded = output_directory / "remote.pdf"
+                downloaded.write_bytes(b"downloaded pdf")
+                return 0, [downloaded]
+
+            with (
+                patch.object(
+                    get_pdf_from_msg,
+                    "load_settings",
+                    return_value={
+                        "save_message_path": "__",
+                        "save_attachments_path": "downloads",
+                        "download_file_types": [".pdf", ".zip"],
+                        "extract_archives": True,
+                    },
+                ),
+                patch.object(
+                    get_pdf_from_msg,
+                    "download_links",
+                    side_effect=download_links,
+                ),
+            ):
+                result = get_pdf_from_msg.process(message_path, dry_run=False)
+
+            output_directory = project_directory / "downloads"
+            self.assertEqual(result, 0)
+            self.assertEqual(
+                (output_directory / "design.zip").read_bytes(),
+                archive_contents.getvalue(),
+            )
+            self.assertEqual(
+                (output_directory / "remote.pdf").read_bytes(),
+                b"downloaded pdf",
+            )
+            self.assertEqual(
+                (output_directory / "order.pdf").read_bytes(),
+                b"pdf in archive",
+            )
+            self.assertFalse((output_directory / "ignored.txt").exists())
 
 
 if __name__ == "__main__":

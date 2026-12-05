@@ -12,7 +12,7 @@ import sys
 import tempfile
 from urllib.parse import SplitResult, parse_qsl, urlencode, unquote, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
-from zipfile import BadZipFile, ZipFile, is_zipfile
+from zipfile import is_zipfile
 
 
 DROPBOX_HOSTS = {"dropbox.com", "db.tt"}
@@ -84,36 +84,6 @@ def _response_filename(headers: object, url: str) -> str:
     return safe_filename(filename or "dropbox-download")
 
 
-def _extract_pdf_files(archive_path: Path, output_dir: Path) -> list[Path]:
-    extracted: list[Path] = []
-    try:
-        with ZipFile(archive_path) as archive:
-            for entry in archive.infolist():
-                if (
-                    entry.is_dir()
-                    or Path(entry.filename.replace("\\", "/")).suffix.casefold()
-                    != ".pdf"
-                ):
-                    continue
-                destination = available_path(
-                    output_dir,
-                    safe_filename(entry.filename),
-                )
-                with archive.open(entry) as source, destination.open("wb") as target:
-                    shutil.copyfileobj(source, target)
-                with destination.open("rb") as pdf:
-                    if pdf.read(5) != b"%PDF-":
-                        destination.unlink()
-                        raise ValueError(
-                            f"Dropbox archive entry is not a PDF: {entry.filename}"
-                        )
-                extracted.append(destination)
-                print(f"Downloaded PDF from Dropbox archive: {destination.name}")
-    except BadZipFile as error:
-        raise ValueError(f"Could not read Dropbox archive '{archive_path}': {error}") from error
-    return extracted
-
-
 def download_file(link: str, output_dir: Path) -> list[Path]:
     if not is_dropbox_url(link):
         raise ValueError(f"Not a supported Dropbox shared link: {link}")
@@ -157,7 +127,6 @@ def download_file(link: str, output_dir: Path) -> list[Path]:
                 temporary_path.replace(archive_path)
                 downloaded.append(archive_path)
                 print(f"Downloaded Dropbox archive: {archive_path.name}")
-                downloaded.extend(_extract_pdf_files(archive_path, output_dir))
             else:
                 with temporary_path.open("rb") as source:
                     signature = source.read(5)

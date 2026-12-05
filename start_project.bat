@@ -38,9 +38,13 @@ if not "%EXIT_CODE%"=="0" (
 
 set "PROJECT_MESSAGE_PATH="
 set "READ_MESSAGE_DATA_DEFAULT=yes"
+set "OPEN_AFTER_PROCESSING=no"
+set "OPEN_AFTER_PROCESSING_PATH="
 for /f "usebackq tokens=1,* delims==" %%A in ("%OUTPUT_FILE%") do (
     if "%%A"=="PROJECT_MESSAGE_PATH" set "PROJECT_MESSAGE_PATH=%%B"
     if "%%A"=="READ_MESSAGE_DATA_DEFAULT" set "READ_MESSAGE_DATA_DEFAULT=%%B"
+    if "%%A"=="OPEN_AFTER_PROCESSING" set "OPEN_AFTER_PROCESSING=%%B"
+    if "%%A"=="OPEN_AFTER_PROCESSING_PATH" set "OPEN_AFTER_PROCESSING_PATH=%%B"
 )
 chcp %ORIGINAL_CODE_PAGE% >nul
 del "%OUTPUT_FILE%" >nul 2>nul
@@ -89,4 +93,5 @@ if not "%HASH_EXIT_CODE%"=="0" (
 )
 
 :finished
+if /i "%OPEN_AFTER_PROCESSING%"=="yes" if defined OPEN_AFTER_PROCESSING_PATH start "" "%OPEN_AFTER_PROCESSING_PATH%"
 exit /b 0

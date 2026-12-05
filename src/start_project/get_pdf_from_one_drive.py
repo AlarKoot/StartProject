@@ -19,7 +19,7 @@ from urllib.parse import (
     urlunsplit,
 )
 from urllib.request import Request, urlopen
-from zipfile import BadZipFile, ZipFile, is_zipfile
+from zipfile import is_zipfile
 
 
 ONEDRIVE_HOSTS = {"1drv.ms", "onedrive.live.com"}
@@ -96,35 +96,6 @@ def _response_filename(headers: object, url: str) -> str:
     return safe_filename(filename or "onedrive-download")
 
 
-def _extract_pdf_files(archive_path: Path, output_dir: Path) -> list[Path]:
-    extracted: list[Path] = []
-    try:
-        with ZipFile(archive_path) as archive:
-            for entry in archive.infolist():
-                if (
-                    entry.is_dir()
-                    or Path(entry.filename.replace("\\", "/")).suffix.casefold()
-                    != ".pdf"
-                ):
-                    continue
-                destination = available_path(output_dir, safe_filename(entry.filename))
-                with archive.open(entry) as source, destination.open("wb") as target:
-                    shutil.copyfileobj(source, target)
-                with destination.open("rb") as pdf:
-                    if pdf.read(5) != b"%PDF-":
-                        destination.unlink()
-                        raise ValueError(
-                            f"OneDrive archive entry is not a PDF: {entry.filename}"
-                        )
-                extracted.append(destination)
-                print(f"Downloaded PDF from OneDrive archive: {destination.name}")
-    except BadZipFile as error:
-        raise ValueError(
-            f"Could not read OneDrive archive '{archive_path}': {error}"
-        ) from error
-    return extracted
-
-
 def download_file(link: str, output_dir: Path) -> list[Path]:
     download_url = direct_download_url(link)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -175,7 +146,6 @@ def download_file(link: str, output_dir: Path) -> list[Path]:
                 temporary_path.replace(archive_path)
                 downloaded = [archive_path]
                 print(f"Downloaded OneDrive archive: {archive_path.name}")
-                downloaded.extend(_extract_pdf_files(archive_path, output_dir))
                 return downloaded
 
             with temporary_path.open("rb") as source:

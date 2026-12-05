@@ -11,6 +11,7 @@ from email import policy
 from email.parser import BytesParser
 from io import TextIOWrapper
 from pathlib import Path
+from pathlib import PureWindowsPath
 from typing import cast
 
 import extract_msg
@@ -25,6 +26,80 @@ DIMENSION_PATTERN = re.compile(
 CLIENT_ORDER_ID_PATTERN = re.compile(r"(?<!\w)\d{10}(?!\w)")
 
 
+DEFAULT_DOWNLOAD_FILE_TYPES = [
+    ".pdf",
+    ".ai",
+    ".eps",
+    ".svg",
+    ".png",
+    ".zip",
+    ".7zip",
+    ".jpg",
+    ".jpeg",
+    ".tif",
+    ".tiff",
+]
+
+
+def relative_project_path(value: str, setting: str = "save_message_path") -> Path:
+    subfolder = PureWindowsPath(value)
+    if (
+        not value.strip()
+        or subfolder.drive
+        or subfolder.root
+        or not subfolder.parts
+        or any(part in {".", ".."} for part in subfolder.parts)
+    ):
+        raise ValueError(
+            f"'{setting}' must be a relative folder path without "
+            "'.' or '..' components."
+        )
+    return Path(*subfolder.parts)
+
+
+def project_folder_for_message(message_path: Path, save_message_path: Path) -> Path:
+    project_folder = message_path.parent
+    for component in reversed(save_message_path.parts):
+        if project_folder.name.casefold() != component.casefold():
+            return message_path.parent
+        project_folder = project_folder.parent
+    return project_folder
+
+
+def is_downloadable_file(filename: str, download_file_types: list[str]) -> bool:
+    suffix = (
+        filename.casefold()
+        if filename.startswith(".")
+        else Path(filename).suffix.casefold()
+    )
+    return suffix in download_file_types or (
+        suffix == ".7z" and ".7zip" in download_file_types
+    )
+
+
+def normalize_download_file_types(value: object) -> list[str]:
+    if not isinstance(value, list) or not value:
+        raise ValueError("Setting 'download_file_types' must be a non-empty JSON array.")
+
+    file_types: list[str] = []
+    for file_type in cast(list[object], value):
+        if (
+            not isinstance(file_type, str)
+            or not file_type.startswith(".")
+            or file_type in {".", ".."}
+            or "/" in file_type
+            or "\\" in file_type
+        ):
+            raise ValueError(
+                "Every 'download_file_types' entry must be a filename extension "
+                "beginning with a dot."
+            )
+        normalized_type = file_type.casefold()
+        if normalized_type not in file_types:
+            file_types.append(normalized_type)
+    return file_types
+
+
 def load_settings(settings_path: Path = SETTINGS_FILE) -> dict[str, object]:
     try:
         settings: object = json.loads(settings_path.read_text(encoding="utf-8"))
@@ -37,11 +112,46 @@ def load_settings(settings_path: Path = SETTINGS_FILE) -> dict[str, object]:
         raise ValueError(f"Settings file '{settings_path}' must contain a JSON object.")
     settings = cast(dict[str, object], settings)
 
-    required = ("template_folder", "destination_folder", "message_subfolder")
+    required = ("template_folder", "destination_folder")
     for key in required:
         value: object = settings.get(key)
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"Setting '{key}' must be a non-empty string.")
+
+    save_message_path_value = settings.get(
+        "save_message_path",
+        settings.get(
+            "download_message_path",
+            settings.get("message_subfolder"),
+        ),
+    )
+    if not isinstance(save_message_path_value, str) or not save_message_path_value.strip():
+        raise ValueError("Setting 'save_message_path' must be a non-empty string.")
+    save_message_path = relative_project_path(save_message_path_value)
+    save_attachments_path_value = settings.get(
+        "save_attachments_path",
+        settings.get("download_attachment_path", save_message_path_value),
+    )
+    if (
+        not isinstance(save_attachments_path_value, str)
+        or not save_attachments_path_value.strip()
+    ):
+        raise ValueError("Setting 'save_attachments_path' must be a non-empty string.")
+    save_attachments_path = relative_project_path(
+        save_attachments_path_value,
+        "save_attachments_path",
+    )
+
+    download_file_types = normalize_download_file_types(
+        settings.get(
+            "download_file_types",
+            settings.get("download_attachment_types", DEFAULT_DOWNLOAD_FILE_TYPES),
+        )
+    )
+
+    extract_archives = settings.get("extract_archives", True)
+    if not isinstance(extract_archives, bool):
+        raise ValueError("Setting 'extract_archives' must be true or false.")
 
     client_names_value = settings.get("client_names", {})
     if not isinstance(client_names_value, dict):
@@ -102,20 +212,58 @@ def load_settings(settings_path: Path = SETTINGS_FILE) -> dict[str, object]:
     if not isinstance(read_message_data_by_default, bool):
         raise ValueError("Setting 'read_message_data_by_default' must be true or false.")
 
-    open_message_subfolder = settings.get("open_message_subfolder_after_creation", True)
-    if not isinstance(open_message_subfolder, bool):
+    open_after_processing = settings.get("open_after_processing", True)
+    if not isinstance(open_after_processing, bool):
         raise ValueError(
-            "Setting 'open_message_subfolder_after_creation' must be true or false."
+            "Setting 'open_after_processing' must be true or false."
         )
+    default_open_path_key = (
+        "download_attachment_path"
+        if "download_attachment_path" in settings
+        else "save_attachments_path"
+    )
+    open_after_processing_path_value = settings.get(
+        "open_after_processing_path",
+        default_open_path_key,
+    )
+    if (
+        not isinstance(open_after_processing_path_value, str)
+        or not open_after_processing_path_value.strip()
+    ):
+        raise ValueError(
+            "Setting 'open_after_processing_path' must be a non-empty string."
+        )
+    if open_after_processing_path_value in {
+        "download_attachment_path",
+        "save_attachments_path",
+    }:
+        referenced_path = settings.get(open_after_processing_path_value)
+        if referenced_path is None:
+            referenced_path = save_attachments_path_value
+        if not isinstance(referenced_path, str) or not referenced_path.strip():
+            raise ValueError(
+                f"Setting '{open_after_processing_path_value}' referenced by "
+                "'open_after_processing_path' must be a non-empty string."
+            )
+        open_after_processing_path_value = referenced_path
+    open_after_processing_path = relative_project_path(
+        open_after_processing_path_value,
+        "open_after_processing_path",
+    )
 
     loaded_settings: dict[str, object] = {
         key: cast(str, settings[key]).strip() for key in required
     }
+    loaded_settings["save_message_path"] = save_message_path_value.strip()
+    loaded_settings["save_attachments_path"] = save_attachments_path_value.strip()
+    loaded_settings["download_file_types"] = download_file_types
+    loaded_settings["extract_archives"] = extract_archives
     loaded_settings["client_names"] = client_names
     loaded_settings["client_name_exceptions"] = {"starts_with": starts_with}
     loaded_settings["client_name_suffixes"] = client_name_suffixes
     loaded_settings["read_message_data_by_default"] = read_message_data_by_default
-    loaded_settings["open_message_subfolder_after_creation"] = open_message_subfolder
+    loaded_settings["open_after_processing"] = open_after_processing
+    loaded_settings["open_after_processing_path"] = str(open_after_processing_path)
     return loaded_settings
 
 
@@ -240,6 +388,16 @@ def reveal_project_folder(project_folder: Path) -> None:
             print(f"Warning: Could not open project folder in Explorer: {error}", file=sys.stderr)
 
 
+def open_after_processing_directory(
+    project_folder: Path,
+    settings: dict[str, object],
+) -> Path:
+    return project_folder / relative_project_path(
+        cast(str, settings["open_after_processing_path"]),
+        "open_after_processing_path",
+    )
+
+
 def set_folder_creation_time(folder: Path, created_at: datetime) -> None:
     if sys.platform != "win32":
         raise OSError("Setting a folder's creation time is supported only on Windows.")
@@ -362,6 +520,8 @@ def create_project(
     message_path: Path,
     settings_path: Path = SETTINGS_FILE,
     launched_at: datetime | None = None,
+    *,
+    reveal_after_creation: bool = True,
 ) -> Path:
     if launched_at is None:
         launched_at = datetime.now(timezone.utc)
@@ -375,19 +535,16 @@ def create_project(
     settings = load_settings(settings_path)
     template = Path(cast(str, settings["template_folder"])).expanduser()
     destination_root = Path(cast(str, settings["destination_folder"])).expanduser()
-    message_subfolder = cast(str, settings["message_subfolder"])
+    save_message_path = relative_project_path(
+        cast(str, settings["save_message_path"])
+    )
     client_names = cast(dict[str, str], settings["client_names"])
     client_name_exceptions = cast(
         dict[str, dict[str, str]],
         settings["client_name_exceptions"],
     )
     client_name_suffixes = cast(list[str], settings["client_name_suffixes"])
-    open_message_subfolder = cast(
-        bool,
-        settings["open_message_subfolder_after_creation"],
-    )
-    if Path(message_subfolder).name != message_subfolder or message_subfolder in {".", ".."}:
-        raise ValueError("'message_subfolder' must be a single folder name.")
+    open_after_processing = cast(bool, settings["open_after_processing"])
     if not template.is_dir():
         raise FileNotFoundError(f"Project template folder does not exist: {template}")
 
@@ -400,8 +557,9 @@ def create_project(
         client_name_suffixes,
     )
     project_folder = destination_root / project_folder_name
+    open_folder = open_after_processing_directory(project_folder, settings)
     if project_folder.exists():
-        existing_message = project_folder / message_subfolder / message_path.name
+        existing_message = project_folder / save_message_path / message_path.name
         if existing_message.is_file():
             set_folder_creation_time(project_folder, launched_at)
             pin_folder_to_quick_access(project_folder)
@@ -411,16 +569,14 @@ def create_project(
                 f"{launched_at.astimezone().isoformat(timespec='seconds')}"
             )
             print(f"Outlook message: {existing_message}")
-            reveal_target = (
-                project_folder / message_subfolder
-                if open_message_subfolder
-                else project_folder
-            )
-            reveal_project_folder(reveal_target)
+            if open_after_processing:
+                open_folder.mkdir(parents=True, exist_ok=True)
+                if reveal_after_creation:
+                    reveal_project_folder(open_folder)
             return project_folder
         raise FileExistsError(f"Project folder already exists: {project_folder}")
 
-    message_destination_folder = template / message_subfolder
+    message_destination_folder = template / save_message_path
     if message_destination_folder.exists() and not message_destination_folder.is_dir():
         raise NotADirectoryError(
             f"The configured message subfolder is not a directory in the template: "
@@ -434,10 +590,12 @@ def create_project(
 
     destination_root.mkdir(parents=True, exist_ok=True)
     shutil.copytree(template, project_folder)
-    project_message_folder = project_folder / message_subfolder
+    project_message_folder = project_folder / save_message_path
     project_message_folder.mkdir(parents=True, exist_ok=True)
     moved_message = project_message_folder / message_path.name
     shutil.move(str(message_path), str(moved_message))
+    if open_after_processing:
+        open_folder.mkdir(parents=True, exist_ok=True)
     set_folder_creation_time(project_folder, launched_at)
     pin_folder_to_quick_access(project_folder)
 
@@ -448,10 +606,8 @@ def create_project(
         f"{launched_at.astimezone().isoformat(timespec='seconds')}"
     )
     print(f"Moved Outlook message to: {moved_message}")
-    reveal_target = (
-        project_message_folder if open_message_subfolder else project_folder
-    )
-    reveal_project_folder(reveal_target)
+    if open_after_processing and reveal_after_creation:
+        reveal_project_folder(open_folder)
     return project_folder
 
 
@@ -467,16 +623,32 @@ def main(args: list[str] | None = None) -> int:
 
     try:
         input_message_path = Path(arguments[0])
-        project_folder = create_project(input_message_path, launched_at=launched_at)
+        project_folder = create_project(
+            input_message_path,
+            launched_at=launched_at,
+            reveal_after_creation=False,
+        )
         settings = load_settings()
-        message_subfolder = cast(str, settings["message_subfolder"])
-        message_path = project_folder / message_subfolder / input_message_path.name
+        save_message_path = relative_project_path(
+            cast(str, settings["save_message_path"])
+        )
+        message_path = project_folder / save_message_path / input_message_path.name
         read_by_default = cast(bool, settings["read_message_data_by_default"])
+        open_after_processing = cast(bool, settings["open_after_processing"])
+        open_after_processing_path = open_after_processing_directory(
+            project_folder,
+            settings,
+        )
         print(f"PROJECT_MESSAGE_PATH={message_path}")
         print(
             "READ_MESSAGE_DATA_DEFAULT="
             f"{'yes' if read_by_default else 'no'}"
         )
+        print(
+            "OPEN_AFTER_PROCESSING="
+            f"{'yes' if open_after_processing else 'no'}"
+        )
+        print(f"OPEN_AFTER_PROCESSING_PATH={open_after_processing_path}")
     except (OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

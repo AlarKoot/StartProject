@@ -1,0 +1,11 @@
+{
+  "Eskaro": {
+    "host": "217.146.69.50",
+    "dir": "Eskaro_BASE_labels",
+    "path": "ftp://217.146.69.50/Eskaro_BASE_labels/",
+    "timeout": 60,
+    "retries": 3,
+    "retry_delay": 2,
+    "logging": "On"
+  }
+}

@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import argparse
 import base64
-import os
-from io import BytesIO
-from email.message import Message as EmailMessage
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -18,6 +16,10 @@ import zipfile
 from collections import defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from email import policy
+from email.message import Message as EmailMessage
+from email.parser import BytesParser
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable, cast
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -27,6 +29,15 @@ from zipfile import BadZipFile, ZipFile
 import extract_msg
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
+
+from .archive_utils import ARCHIVE_SUFFIXES, extract_archives
+from .attachments import extract_message_attachments
+from .start_project import (
+    is_downloadable_file,
+    load_settings,
+    project_folder_for_message,
+    relative_project_path,
+)
 
 
 OVERLAY_PATTERN = re.compile(r"^(.*?)\s+\(OVERLAY\s+(.+?)\)\s*$", re.IGNORECASE)
@@ -457,6 +468,14 @@ def safe_pdf_filename(value: str) -> str:
     return filename
 
 
+def safe_file_filename(value: str) -> str:
+    filename = value.replace("\\", "/").rsplit("/", maxsplit=1)[-1].strip()
+    filename = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", filename).rstrip(" .")
+    if not filename or filename in {".", ".."}:
+        raise ValueError(f"Not a valid filename: {value!r}")
+    return filename
+
+
 def available_path(directory: Path, filename: str, reserved: set[Path]) -> Path:
     destination = directory / filename
     index = 2
@@ -477,8 +496,6 @@ def save_attachments(
     for index, attachment in enumerate(message.attachments, start=1):
         filename = attachment_filename(attachment, index)
         suffix = Path(filename).suffix.casefold()
-        if suffix != ".pdf" and suffix not in {".xlsx", ".xlsm"}:
-            continue
         destination = available_path(
             directory, filename, reserved
         )
@@ -512,7 +529,13 @@ def network_paths_from_body(body: str) -> list[Path]:
     return paths
 
 
-def external_download_links_from_body(body: str) -> list[str]:
+def external_download_links_from_body(
+    body: str,
+    download_file_types: list[str] | None = None,
+) -> list[str]:
+    if download_file_types is None:
+        settings = load_settings()
+        download_file_types = cast(list[str], settings["download_file_types"])
     links: list[str] = []
     seen: set[str] = set()
     for match in URL_PATTERN.finditer(body):
@@ -526,7 +549,10 @@ def external_download_links_from_body(body: str) -> list[str]:
             or is_onedrive_file_url(parsed)
         )
         extension = Path(unquote(parsed.path)).suffix.casefold()
-        if not is_special_download and extension not in {".pdf", ".zip"}:
+        if not is_special_download and not is_downloadable_file(
+            extension,
+            download_file_types,
+        ):
             continue
         key = (
             f"{hostname}{parsed.path.split('/view', maxsplit=1)[0]}"
@@ -599,13 +625,18 @@ def download_external_file(
     link: str,
     directory: Path,
     dry_run: bool,
+    download_file_types: list[str] | None = None,
 ) -> tuple[list[Path], list[Path]]:
+    if download_file_types is None:
+        settings = load_settings()
+        download_file_types = cast(list[str], settings["download_file_types"])
     parsed = urlsplit(link)
     hostname = (parsed.hostname or "").casefold()
     if dry_run:
         print(f"Would download external file: {hostname}")
         return [], []
 
+    directory.mkdir(parents=True, exist_ok=True)
     request = Request(link, headers={"User-Agent": "Mozilla/5.0"})
     with urlopen(request, timeout=120) as response:
         disposition = EmailMessage()
@@ -615,7 +646,16 @@ def download_external_file(
         filename = disposition.get_filename()
         if not filename:
             filename = Path(unquote(urlsplit(response.geturl()).path)).name
-        filename = safe_pdf_filename(filename or "download")
+        filename = safe_file_filename(filename or "download")
+        if not is_downloadable_file(filename, download_file_types):
+            url_filename = safe_file_filename(
+                Path(unquote(parsed.path)).name or "download"
+            )
+            if not is_downloadable_file(url_filename, download_file_types):
+                raise ValueError(
+                    f"Downloaded file type is not enabled: {Path(filename).suffix}"
+                )
+            filename = url_filename
         descriptor, temporary_name = tempfile.mkstemp(
             prefix=".download-",
             suffix=".tmp",
@@ -644,35 +684,14 @@ def download_external_file(
             if zipfile_is_valid(temporary_path):
                 archive_destination = available_path(
                     directory,
-                    filename if Path(filename).suffix.casefold() == ".zip"
+                    filename
+                    if Path(filename).suffix.casefold() in ARCHIVE_SUFFIXES
                     else f"{Path(filename).stem}.zip",
                     reserved,
                 )
                 reserved.add(archive_destination)
                 temporary_path.replace(archive_destination)
                 downloaded_files.append(archive_destination)
-                with ZipFile(archive_destination) as archive:
-                    for info in archive.infolist():
-                        if (
-                            info.is_dir()
-                            or Path(info.filename.replace("\\", "/")).suffix.casefold()
-                            != ".pdf"
-                        ):
-                            continue
-                        pdf_name = safe_pdf_filename(info.filename)
-                        destination = available_path(directory, pdf_name, reserved)
-                        reserved.add(destination)
-                        with archive.open(info) as source, destination.open("wb") as target:
-                            shutil.copyfileobj(source, target)
-                        with destination.open("rb") as extracted_pdf:
-                            if extracted_pdf.read(5) != b"%PDF-":
-                                destination.unlink()
-                                raise ValueError(
-                                    f"Archive entry is not a valid PDF: {info.filename}"
-                                )
-                        downloaded_files.append(destination)
-                        downloaded_pdfs.append(destination)
-                        print(f"Downloaded PDF from external archive: {destination.name}")
             else:
                 destination = available_path(directory, filename, reserved)
                 if Path(filename).suffix.casefold() == ".pdf" and signature != b"%PDF-":
@@ -681,9 +700,7 @@ def download_external_file(
                 downloaded_files.append(destination)
                 if destination.suffix.casefold() == ".pdf":
                     downloaded_pdfs.append(destination)
-                    print(f"Downloaded PDF from external link: {destination.name}")
-                else:
-                    print(f"Downloaded file from external link: {destination.name}")
+                print(f"Downloaded file from external link: {destination.name}")
 
             return downloaded_pdfs, downloaded_files
         finally:
@@ -695,6 +712,201 @@ def zipfile_is_valid(path: Path) -> bool:
         return zipfile.is_zipfile(path)
     except OSError:
         return False
+
+
+def run_download_helper(
+    downloader: Path,
+    links: list[str],
+    output_dir: Path,
+    download_file_types: list[str],
+    dry_run: bool,
+) -> tuple[int, list[Path]]:
+    if not downloader.is_file():
+        raise FileNotFoundError(f"Download helper not found: {downloader}")
+
+    with tempfile.TemporaryDirectory(prefix="start-project-download-") as directory:
+        temporary_directory = Path(directory)
+        command = [
+            sys.executable,
+            str(downloader),
+            "--output-dir",
+            str(temporary_directory),
+        ]
+        if dry_run:
+            command.append("--dry-run")
+        command.extend(links)
+        result = subprocess.run(command, check=False)
+        if result.returncode != 0 or dry_run:
+            return result.returncode, []
+
+        downloaded: list[Path] = []
+        reserved: set[Path] = set()
+        for path in sorted(temporary_directory.rglob("*")):
+            if (
+                not path.is_file()
+                or not is_downloadable_file(path.name, download_file_types)
+            ):
+                continue
+            destination = available_path(
+                output_dir,
+                safe_file_filename(path.name),
+                reserved,
+            )
+            reserved.add(destination)
+            output_dir.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(path), str(destination))
+            downloaded.append(destination)
+        return result.returncode, downloaded
+
+
+def download_links(
+    links: list[str],
+    output_dir: Path,
+    download_file_types: list[str],
+    dry_run: bool,
+) -> tuple[int, list[Path]]:
+    grouped_links = (
+        (
+            "get_pdf_from_we_transfer.py",
+            [link for link in links if is_wetransfer_transfer_url(urlsplit(link))],
+            "WeTransfer",
+        ),
+        (
+            "get_pdf_from_google_drive.py",
+            [link for link in links if is_google_drive_file_url(urlsplit(link))],
+            "Google Drive",
+        ),
+        (
+            "get_pdf_from_dropbox.py",
+            [link for link in links if is_dropbox_file_url(urlsplit(link))],
+            "Dropbox",
+        ),
+        (
+            "get_pdf_from_one_drive.py",
+            [link for link in links if is_onedrive_file_url(urlsplit(link))],
+            "OneDrive",
+        ),
+    )
+    downloaded: list[Path] = []
+    special_links: set[str] = set()
+    for downloader_name, provider_links, provider_name in grouped_links:
+        if not provider_links:
+            continue
+        special_links.update(provider_links)
+        downloader = Path(__file__).resolve().with_name(downloader_name)
+        print(
+            f"Routing {len(provider_links)} {provider_name} link(s) to "
+            f"{downloader.name}.",
+            flush=True,
+        )
+        return_code, provider_files = run_download_helper(
+            downloader,
+            provider_links,
+            output_dir,
+            download_file_types,
+            dry_run,
+        )
+        downloaded.extend(provider_files)
+        if return_code != 0:
+            return return_code, downloaded
+
+    direct_links = [link for link in links if link not in special_links]
+    for link in direct_links:
+        _, files = download_external_file(
+            link,
+            output_dir,
+            dry_run,
+            download_file_types,
+        )
+        downloaded.extend(files)
+    return 0, downloaded
+
+
+def message_data_output_directory(
+    message_path: Path,
+    settings: dict[str, object],
+    output_dir: Path | None = None,
+) -> Path:
+    if output_dir is not None:
+        return output_dir
+    save_message_path = relative_project_path(
+        cast(str, settings["save_message_path"])
+    )
+    save_attachments_path = relative_project_path(
+        cast(str, settings["save_attachments_path"]),
+        "save_attachments_path",
+    )
+    project_folder = project_folder_for_message(message_path, save_message_path)
+    return project_folder / save_attachments_path
+
+
+def process_eml_message(
+    message_path: Path,
+    dry_run: bool,
+    output_dir: Path,
+    settings: dict[str, object],
+) -> int:
+    try:
+        with message_path.open("rb") as source:
+            message = BytesParser(policy=policy.default).parse(source)
+    except OSError as error:
+        raise ValueError(f"Could not read email message '{message_path}': {error}") from error
+
+    body_parts: list[str] = []
+    for part in message.walk():
+        if part.is_multipart() or part.get_content_disposition() == "attachment":
+            continue
+        if part.get_content_type() in {"text/plain", "text/html"}:
+            content = part.get_content()
+            if isinstance(content, str):
+                body_parts.append(content)
+    body = "\n".join(body_parts)
+
+    if dry_run:
+        for index, attachment in enumerate(message.iter_attachments(), start=1):
+            filename = attachment.get_filename() or f"attachment-{index}"
+            print(f"Would save email attachment: {filename}")
+        attachments: list[Path] = []
+    else:
+        attachments = extract_message_attachments(message_path, output_dir)
+
+    download_file_types = cast(list[str], settings["download_file_types"])
+    external_links = external_download_links_from_body(body, download_file_types)
+    return_code, external_files = download_links(
+        external_links,
+        output_dir,
+        download_file_types,
+        dry_run,
+    )
+    if return_code != 0:
+        return return_code
+
+    network_files: list[Path] = []
+    for network_path in network_paths_from_body(body):
+        network_files.extend(
+            save_network_files(
+                network_path,
+                output_dir,
+                dry_run,
+                download_file_types,
+            )
+        )
+
+    if cast(bool, settings["extract_archives"]):
+        archive_paths = [
+            path
+            for path in (*attachments, *external_files, *network_files)
+            if path.suffix.casefold() in ARCHIVE_SUFFIXES
+        ]
+        if dry_run:
+            for archive_path in archive_paths:
+                print(f"Would extract archive: {archive_path.name}")
+        else:
+            extract_archives(archive_paths, output_dir, download_file_types)
+
+    if not attachments and not external_files and not network_files and not external_links:
+        print("No attachments or downloadable links found.")
+    return 0
 
 
 def create_network_shortcut(
@@ -747,77 +959,63 @@ def create_network_shortcut(
     return shortcut
 
 
-def save_network_pdfs(
+def save_network_files(
     source: Path,
     directory: Path,
     dry_run: bool,
+    download_file_types: list[str],
 ) -> list[Path]:
     if not source.is_dir():
-        raise FileNotFoundError(f"Network PDF folder does not exist: {source}")
+        raise FileNotFoundError(f"Network folder does not exist: {source}")
 
     entries = sorted(source.iterdir(), key=lambda entry: entry.name.casefold())
-    pdfs = [
+    files = [
         entry
         for entry in entries
-        if entry.is_file() and entry.suffix.casefold() == ".pdf"
-    ]
-    archives = [
-        entry
-        for entry in entries
-        if entry.is_file() and entry.suffix.casefold() == ".zip"
+        if entry.is_file()
+        and is_downloadable_file(entry.name, download_file_types)
     ]
     saved: list[Path] = []
     reserved: set[Path] = set()
 
-    for pdf in pdfs:
-        destination = available_path(directory, safe_pdf_filename(pdf.name), reserved)
+    for file in files:
+        destination = available_path(directory, safe_file_filename(file.name), reserved)
         reserved.add(destination)
         if dry_run:
-            print(f"Would download PDF: {pdf.name} -> {destination.name}")
+            print(f"Would save network file: {file.name} -> {destination.name}")
         else:
-            shutil.copy2(pdf, destination)
-            print(f"Downloaded PDF: {pdf.name} -> {destination.name}")
+            directory.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(file, destination)
+            print(f"Saved network file: {file.name} -> {destination.name}")
         saved.append(destination)
-
-    for archive in archives:
-        try:
-            with ZipFile(archive) as zip_file:
-                for info in zip_file.infolist():
-                    if (
-                        info.is_dir()
-                        or Path(info.filename.replace("\\", "/")).suffix.casefold()
-                        != ".pdf"
-                    ):
-                        continue
-                    filename = safe_pdf_filename(info.filename)
-                    destination = available_path(directory, filename, reserved)
-                    reserved.add(destination)
-                    if dry_run:
-                        print(
-                            f"Would download PDF: {archive.name}::{info.filename} "
-                            f"-> {destination.name}"
-                        )
-                    else:
-                        with (
-                            zip_file.open(info) as source_file,
-                            destination.open("wb") as target_file,
-                        ):
-                            shutil.copyfileobj(source_file, target_file)
-                        print(f"Downloaded PDF: {archive.name}::{info.filename} -> {destination.name}")
-                    saved.append(destination)
-        except BadZipFile as error:
-            raise ValueError(f"Could not read PDF archive '{archive}': {error}") from error
 
     return saved
 
 
-def process(message_path: Path, dry_run: bool) -> int:
+def process(
+    message_path: Path,
+    dry_run: bool,
+    output_dir: Path | None = None,
+) -> int:
+    settings = load_settings()
+    output_dir = message_data_output_directory(message_path, settings, output_dir)
+    download_file_types = cast(list[str], settings["download_file_types"])
+    should_extract_archives = cast(bool, settings["extract_archives"])
+    if message_path.suffix.casefold() == ".eml":
+        if not dry_run:
+            output_dir.mkdir(parents=True, exist_ok=True)
+        return process_eml_message(message_path, dry_run, output_dir, settings)
+    if message_path.suffix.casefold() != ".msg":
+        raise ValueError(f"Expected an Outlook .msg or .eml file: {message_path}")
+    if not dry_run:
+        output_dir.mkdir(parents=True, exist_ok=True)
+
     message = extract_msg.Message(str(message_path))
     try:
         subject = message.subject or ""
         body = message.body or ""
         attachments, workbook_data = save_attachments(
-            message, message_path.parent, dry_run
+            message, output_dir, dry_run
         )
     finally:
         message.close()
@@ -836,7 +1034,13 @@ def process(message_path: Path, dry_run: bool) -> int:
         print(f"Eskaro client detected in message subject: {subject}")
         print("Reading product codes and quantities from the message body for FTP download.")
         result = subprocess.run(
-            [sys.executable, str(downloader), str(message_path)],
+            [
+                sys.executable,
+                str(downloader),
+                "--output-dir",
+                str(output_dir),
+                str(message_path),
+            ],
             check=False,
         )
         return result.returncode
@@ -846,177 +1050,63 @@ def process(message_path: Path, dry_run: bool) -> int:
     for index, network_path in enumerate(network_paths, start=1):
         create_network_shortcut(
             network_path,
-            message_path.parent,
+            output_dir,
             message_path.stem,
             index,
             dry_run,
         )
 
-    external_links = external_download_links_from_body(body)
-    external_pdfs: list[Path] = []
-    external_files: list[Path] = []
-    wetransfer_links = [
-        link
-        for link in external_links
-        if is_wetransfer_transfer_url(urlsplit(link))
-    ]
-    google_drive_links = [
-        link
-        for link in external_links
-        if is_google_drive_file_url(urlsplit(link))
-    ]
-    dropbox_links = [
-        link
-        for link in external_links
-        if is_dropbox_file_url(urlsplit(link))
-    ]
-    onedrive_links = [
-        link
-        for link in external_links
-        if is_onedrive_file_url(urlsplit(link))
-    ]
-    direct_links = [
-        link
-        for link in external_links
-        if not is_wetransfer_transfer_url(urlsplit(link))
-        and not is_google_drive_file_url(urlsplit(link))
-        and not is_dropbox_file_url(urlsplit(link))
-        and not is_onedrive_file_url(urlsplit(link))
-    ]
-    files_before_download = {
-        path.resolve()
-        for path in message_path.parent.iterdir()
-        if path.is_file()
-    }
+    external_links = external_download_links_from_body(body, download_file_types)
+    return_code, external_files = download_links(
+        external_links,
+        output_dir,
+        download_file_types,
+        dry_run,
+    )
+    if return_code != 0:
+        return return_code
 
-    if wetransfer_links:
-        downloader = Path(__file__).resolve().with_name("get_pdf_from_we_transfer.py")
-        if not downloader.is_file():
-            raise FileNotFoundError(f"WeTransfer downloader script not found: {downloader}")
-        command = [
-            sys.executable,
-            str(downloader),
-            "--output-dir",
-            str(message_path.parent),
-        ]
-        if dry_run:
-            command.append("--dry-run")
-        command.extend(wetransfer_links)
-        print(
-            f"Routing {len(wetransfer_links)} WeTransfer link(s) to {downloader.name}.",
-            flush=True,
-        )
-        result = subprocess.run(command, check=False)
-        if result.returncode != 0:
-            return result.returncode
-
-    if google_drive_links:
-        downloader = Path(__file__).resolve().with_name("get_pdf_from_google_drive.py")
-        if not downloader.is_file():
-            raise FileNotFoundError(
-                f"Google Drive downloader script not found: {downloader}"
-            )
-        command = [
-            sys.executable,
-            str(downloader),
-            "--output-dir",
-            str(message_path.parent),
-        ]
-        if dry_run:
-            command.append("--dry-run")
-        command.extend(google_drive_links)
-        print(
-            f"Routing {len(google_drive_links)} Google Drive link(s) to "
-            f"{downloader.name}.",
-            flush=True,
-        )
-        result = subprocess.run(command, check=False)
-        if result.returncode != 0:
-            return result.returncode
-
-    if dropbox_links:
-        downloader = Path(__file__).resolve().with_name("get_pdf_from_dropbox.py")
-        if not downloader.is_file():
-            raise FileNotFoundError(f"Dropbox downloader script not found: {downloader}")
-        command = [
-            sys.executable,
-            str(downloader),
-            "--output-dir",
-            str(message_path.parent),
-        ]
-        if dry_run:
-            command.append("--dry-run")
-        command.extend(dropbox_links)
-        print(
-            f"Routing {len(dropbox_links)} Dropbox link(s) to {downloader.name}.",
-            flush=True,
-        )
-        result = subprocess.run(command, check=False)
-        if result.returncode != 0:
-            return result.returncode
-
-    if onedrive_links:
-        downloader = Path(__file__).resolve().with_name("get_pdf_from_one_drive.py")
-        if not downloader.is_file():
-            raise FileNotFoundError(
-                f"OneDrive downloader script not found: {downloader}"
-            )
-        command = [
-            sys.executable,
-            str(downloader),
-            "--output-dir",
-            str(message_path.parent),
-        ]
-        if dry_run:
-            command.append("--dry-run")
-        command.extend(onedrive_links)
-        print(
-            f"Routing {len(onedrive_links)} OneDrive link(s) to {downloader.name}.",
-            flush=True,
-        )
-        result = subprocess.run(command, check=False)
-        if result.returncode != 0:
-            return result.returncode
-
-    for link in direct_links:
-        pdfs_from_link, files_from_link = download_external_file(
-            link,
-            message_path.parent,
-            dry_run,
-        )
-        external_pdfs.extend(pdfs_from_link)
-        external_files.extend(files_from_link)
-
-    if (
-        wetransfer_links
-        or google_drive_links
-        or dropbox_links
-        or onedrive_links
-    ) and not dry_run:
-        external_files.extend(
-            path
-            for path in message_path.parent.iterdir()
-            if path.is_file() and path.resolve() not in files_before_download
-        )
-        external_pdfs.extend(
-            path for path in external_files if path.suffix.casefold() == ".pdf"
-        )
-
-    pdfs = [
-        attachment
-        for attachment in attachments
-        if attachment.suffix.casefold() == ".pdf"
-    ]
-    attachment_pdfs = list(pdfs)
-    pdfs.extend(external_pdfs)
+    network_files: list[Path] = []
     for network_path in network_paths:
-        pdfs.extend(
-            save_network_pdfs(network_path, message_path.parent, dry_run)
+        network_files.extend(
+            save_network_files(
+                network_path,
+                output_dir,
+                dry_run,
+                download_file_types,
+            )
         )
+    extracted_files: list[Path] = []
+    if should_extract_archives:
+        archive_paths = [
+            path for path in (*attachments, *external_files, *network_files)
+            if path.suffix.casefold() in ARCHIVE_SUFFIXES
+        ]
+        if dry_run:
+            for archive_path in archive_paths:
+                print(f"Would extract archive: {archive_path.name}")
+        else:
+            extracted_files = extract_archives(
+                archive_paths,
+                output_dir,
+                download_file_types,
+            )
+            external_files.extend(extracted_files)
+
+    all_files = list(
+        dict.fromkeys(
+            [*attachments, *external_files, *network_files]
+        )
+    )
+    pdfs = [path for path in all_files if path.suffix.casefold() == ".pdf"]
+    attachment_pdfs = [
+        path for path in attachments if path.suffix.casefold() == ".pdf"
+    ]
     if not pdfs:
-        if external_files:
+        if attachments or external_files or network_files:
             print(
-                f"Downloaded {len(external_files)} external file(s); "
+                f"Saved {len(attachments) + len(external_files) + len(network_files)} "
+                "file(s); "
                 "no PDFs need quantity processing."
             )
             return 0
@@ -1024,6 +1114,9 @@ def process(message_path: Path, dry_run: bool) -> int:
             print(f"Planned external download(s): {len(external_links)}.")
             return 0
         if not network_paths:
+            if not attachments and not external_links:
+                print("No attachments or downloadable links found.")
+                return 0
             print(
                 f"No PDF attachments, network folder addresses, or external download links "
                 f"found in {message_path}.",
@@ -1035,7 +1128,15 @@ def process(message_path: Path, dry_run: bool) -> int:
             file=sys.stderr,
         )
         return 1
-    if external_pdfs and not attachment_pdfs and not network_paths:
+    if (
+        external_files
+        and not attachment_pdfs
+        and not network_paths
+        and any(path.suffix.casefold() == ".pdf" for path in external_files)
+    ):
+        external_pdfs = [
+            path for path in external_files if path.suffix.casefold() == ".pdf"
+        ]
         print(
             f"Downloaded {len(external_pdfs)} PDF file(s) from external link(s); "
             "keeping their original filenames because the message has no matching "
