@@ -23,6 +23,7 @@ Drag an Outlook message onto `start_project.bat`, or run:
 py -3 -m start_project "C:\path\to\order.msg"
 ```
 
+<<<<<<< HEAD
 ## Run the GUI
 
 From the project directory in PowerShell, install the GUI extra once:
@@ -70,6 +71,25 @@ customer configurations as sibling groups. FTP credentials remain in the
 Windows keyring.
 
 The existing files folder is stored under `existing_files_folder`.
+
+## Test
+
+```powershell
+py -3 -m pytest
+```
+=======
+To use the drag-and-drop GUI, install the GUI extra and launch it:
+
+```powershell
+py -3 -m pip install -e ".[gui]"
+py -3 -m start_project.gui
+```
+
+Drop one `.msg` or `.eml` message into the window, then choose **Create project**.
+The installed `start-project-gui` command can also be used to open the GUI.
+
+All application settings are in `src/start_project/settings.json`.
+>>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
 
 ## Test
 
