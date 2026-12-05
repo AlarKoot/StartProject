@@ -1,3 +1,0 @@
-extract-msg<1,>=0.50
-keyring<26,>=25
-openpyxl<4,>=3.1
