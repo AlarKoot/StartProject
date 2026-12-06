@@ -5,16 +5,22 @@ cd /d "%~dp0"
 set "PYTHONUTF8=1"
 set "PYTHON_EXE=py"
 set "PYTHON_ARGS=-3"
+if exist "%~dp0.venv\Scripts\python.exe" (
+    set "PYTHON_EXE=%~dp0.venv\Scripts\python.exe"
+    set "PYTHON_ARGS="
+)
 set "PYTHONPATH=%~dp0src"
 set "READ_MESSAGE_SCRIPT=%~dp0src\start_project\get_pdf_from_msg.py"
 set "PDF_HASH_SCRIPT=%~dp0src\start_project\get_pdf_hash.py"
 
-where py.exe >nul 2>nul
-if errorlevel 1 (
-    echo Python 3 launcher not found.
-    echo Install Python 3 for Windows, then install the project with: py -3 -m pip install -e .
-    pause
-    exit /b 1
+if "%PYTHON_EXE%"=="py" (
+    where py.exe >nul 2>nul
+    if errorlevel 1 (
+        echo Python 3 launcher not found.
+        echo Install Python 3 for Windows and follow the setup instructions in README.md.
+        pause
+        exit /b 1
+    )
 )
 
 if "%~1"=="" (

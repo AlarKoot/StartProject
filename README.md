@@ -5,59 +5,51 @@ optionally extract its attachments and check downloaded PDF files.
 
 ## Setup
 
-```powershell
-py -3 -m pip install -e .
-```
-
-For development and test dependencies:
+On Windows, install a standard (non-free-threaded) Python 3.14, then from the
+project directory create an isolated environment and install the application,
+GUI, and test dependencies:
 
 ```powershell
-py -3 -m pip install -e ".[test]"
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[gui,test]"
 ```
 
-For development and test dependencies:
+This installs the runtime dependencies (`extract-msg`, `keyring`, `openpyxl`,
+and `py7zr`), the GUI dependency (`PySide6`), and `pytest`. The dependency
+versions are defined in `pyproject.toml`. Select `.venv\Scripts\python.exe` as
+the interpreter in VS Code. Use the same environment for installation and
+running the project; `py -3` can select a different Python installation.
 
-```powershell
-py -3 -m pip install -e ".[test]"
-```
+Python 3.15 may require Microsoft C++ Build Tools to build dependencies without
+prebuilt wheels; Python 3.14 avoids that requirement for the tested setup.
 
 ## Run
 
-Drag an Outlook message onto `start_project.bat`, or run:
+Drag an Outlook message onto `start_project.bat` (which uses `.venv` when
+present), or run:
 
 ```powershell
-py -3 -m start_project "C:\path\to\order.msg"
+.\.venv\Scripts\python.exe -m start_project "C:\path\to\order.msg"
 ```
-
-To use the drag-and-drop GUI, install the GUI extra and launch it:
-
-```powershell
-py -3 -m pip install -e ".[gui]"
-py -3 -m start_project.gui
-```
-
-Drop one `.msg` or `.eml` message into the window, then choose **Create project**.
-The installed `start-project-gui` command can also be used to open the GUI.
 
 ## Run the GUI
 
-From the project directory in PowerShell, install the GUI extra once:
+From the project directory in PowerShell:
 
 ```powershell
-py -3 -m pip install -e ".[gui]"
+.\.venv\Scripts\python.exe -m start_project.gui
 ```
 
-Start the GUI with:
+Or use the installed command:
 
 ```powershell
-py -3 -m start_project.gui
+.\.venv\Scripts\start-project-gui.exe
 ```
 
-You can also start it with the installed command:
-
-```powershell
-start-project-gui
-```
+The included Windows shortcut uses an absolute path. If the project is moved
+or cloned elsewhere, update its target to that project's
+`.venv\Scripts\pythonw.exe`, its arguments to `-m start_project.gui`, and its
+working directory to the project directory.
 
 Drop one `.msg` or `.eml` file, or drag one Outlook message into the window,
 then choose **Create project**. Message attachments and supported downloads are
@@ -90,7 +82,7 @@ The existing files folder is stored under `existing_files_folder`.
 ## Test
 
 ```powershell
-py -3 -m pytest
+.\.venv\Scripts\python.exe -m pytest
 ```
 
 ## Layout

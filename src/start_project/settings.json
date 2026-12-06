@@ -1,5 +1,5 @@
 {
-  "template_folder": "C:\\Users\\Alar\\AppData\\Local\\Microsoft\\PowerToys\\NewPlus\\Templates\\0000000",
+  "template_folder": "C:\\Users\\Alar\\Documents\\_Templates\\0000000",
   "destination_folder": "C:\\_Work",
   "existing_files_folder": "C:\\_Existing files",
   "download_message_path": "__\\__ original files",
@@ -78,5 +78,20 @@
     "tki",
     "pcs",
     "шт"
+  ],
+  "save_message_path": "__\\__original files",
+  "save_attachments_path": "__",
+  "download_file_types": [
+    ".pdf",
+    ".ai",
+    ".eps",
+    ".svg",
+    ".png",
+    ".zip",
+    ".7zip",
+    ".jpg",
+    ".jpeg",
+    ".tif",
+    ".tiff"
   ]
 }
