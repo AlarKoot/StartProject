@@ -32,6 +32,14 @@ present), or run:
 .\.venv\Scripts\python.exe -m start_project "C:\path\to\order.msg"
 ```
 
+When `read_message_data_by_default` is enabled, both launchers save attachments
+and check their CRC32 against the archive. `open_after_processing` controls
+whether the configured output folder opens.
+The GUI prompts for an order row when a PDF cannot be matched automatically.
+Choose **Skip this file** (or press Enter in the command line) to leave an
+informational PDF without a quantity; it is still included in the CRC check.
+Extra quantity rows are ignored once all PDFs have been processed.
+
 ## Run the GUI
 
 From the project directory in PowerShell:
@@ -59,17 +67,17 @@ providing a virtual message file; if it does not, save the message as `.msg` or
 `.eml` and drop that file instead.
 
 Use the GUI's **Settings** tab to set `save_message_path` and
-`save_attachments_path`, along with the template and destination folders.
+`save_attachments_path`, along with `template_folder` and `working_folder`.
 Both paths are relative to each project and can contain nested folders; for
 example, `__\__ original files` is an `__ original files` folder inside `__`.
 Attachments and files from supported downloadable links go to
-`save_attachments_path`. The `download_file_types` list controls supported
-link file types, and `extract_archives` enables extracting allowed files from
+`save_attachments_path`. The `save_attachment_types` list controls supported
+link file types, and `extract_saved_archives` enables extracting allowed files from
 ZIP and 7-Zip archives. **Save settings** writes changes to
 `src/start_project/settings.json`; archive extraction is enabled by default.
 The GUI's logging checkbox updates the Eskaro FTP site's logging option.
 `open_after_processing` controls whether the output folder opens when processing
-finishes. `open_after_processing_path` can refer to `download_attachment_path`;
+finishes. `open_after_processing_path` can refer to `save_attachments_path`;
 that configured project-relative folder is then opened.
 
 FTP site settings are stored in `src/start_project/ftp_list.json`, grouped by
@@ -77,7 +85,11 @@ customer/site name. The existing connection is under `Eskaro`; add other
 customer configurations as sibling groups. FTP credentials remain in the
 Windows keyring.
 
-The existing files folder is stored under `existing_files_folder`.
+The existing files folder is stored under `archive_folder`.
+After saving attachments and downloads, the application computes their CRC32
+and searches archive filenames recursively. Matching archived files are copied
+into an `ExistingFiles` folder under the attachments folder; the corresponding
+newly saved files are removed after the copies succeed.
 
 ## Test
 

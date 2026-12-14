@@ -816,7 +816,9 @@ def update_order_dimensions(
         workbook.close()
 
 
-def download_files_from_list(order_file: str, output_dir: str = ".") -> bool:
+def download_files_from_list(
+    order_file: str, output_dir: str = ".", output_manifest: str | None = None
+) -> bool:
     """Download files listed in a text, Excel, or Outlook message order file."""
     try:
         LOGGER.info(
@@ -893,6 +895,10 @@ def download_files_from_list(order_file: str, output_dir: str = ".") -> bool:
             len(missed_codes),
             len(duplicate_entries),
         )
+        if output_manifest is not None:
+            Path(output_manifest).write_text(
+                json.dumps(downloaded_files), encoding="utf-8"
+            )
         return not missed_codes
     except Exception as e:
         print(f"Error: {e}")
@@ -1057,13 +1063,15 @@ def download_file_by_code(
     for remote_raw, remote_decoded in selected_matches:
         print(f"FTP match found: {remote_decoded}")
         remote_path = f"{FTP_DIR}/{remote_raw}"
-        local_path = os.path.join(target_dir, safe_filename(remote_decoded))
+        local_path = available_output_path(target_dir, safe_filename(remote_decoded))
         if download_file_from_ftp(remote_path, local_path):
             quantity = quantities.get(code)
             if quantity:
                 filename, extension = os.path.splitext(local_path)
                 filename = QUANTITY_FILENAME_SUFFIX.sub("", filename)
-                quantity_path = f"{filename}_{quantity}{extension}"
+                quantity_path = available_output_path(
+                    target_dir, f"{os.path.basename(filename)}_{quantity}{extension}"
+                )
                 os.replace(local_path, quantity_path)
                 local_path = quantity_path
                 print(f"Added quantity {quantity} to {os.path.basename(local_path)}")
@@ -1104,7 +1112,19 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     output_dir = "downloaded_files"
 
-    if len(args) == 3 and args[0].lower() == "--output-dir":
+    if (
+        len(args) == 5
+        and args[0].lower() == "--output-dir"
+        and args[2].lower() == "--output-manifest"
+    ):
+        output_dir = args[1]
+        order_file = resolve_order_file(args[4])
+        raise SystemExit(
+            0 if download_files_from_list(
+                order_file, output_dir=output_dir, output_manifest=args[3]
+            ) else 1
+        )
+    elif len(args) == 3 and args[0].lower() == "--output-dir":
         output_dir = args[1]
         order_file = resolve_order_file(args[2])
         if os.path.splitext(order_file)[1].casefold() == ".msg":

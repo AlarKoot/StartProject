@@ -1,13 +1,17 @@
 from email.message import EmailMessage
 from io import BytesIO
+import json
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from start_project import get_pdf_from_msg
+from start_project import get_pdf_for_eskaro, get_pdf_from_msg
+from start_project.get_pdf_hash import CRC32Computer, check_saved_files
+from start_project.start_project import load_settings
 
 
 class FuzzyMatchTests(unittest.TestCase):
@@ -57,8 +61,71 @@ class FuzzyMatchTests(unittest.TestCase):
 
         self.assertEqual(matches, {0})
 
+    def test_quantity_prompt_can_skip_even_without_order_rows(self) -> None:
+        for answer in ("", "s", "skip"):
+            with self.subTest(answer=answer):
+                result = get_pdf_from_msg.choose_order_for_pdf(
+                    Path("information.pdf"), {},
+                    prompt=lambda _: answer, patterns=self.patterns,
+                )
+                self.assertEqual(result, "skip")
+
+    def test_quantity_prompt_eof_is_not_an_explicit_skip(self) -> None:
+        def disconnected(_: str) -> str:
+            raise EOFError
+
+        unmatched = {0: (get_pdf_from_msg.OrderLine(100, ("artwork",), 1), "artwork")}
+        self.assertIsNone(
+            get_pdf_from_msg.choose_order_for_pdf(
+                Path("information.pdf"), unmatched, prompt=disconnected, patterns=self.patterns
+            )
+        )
+
 
 class NetworkPathTests(unittest.TestCase):
+    def test_renamed_settings_control_link_types_and_archive_extraction(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            settings_path = root / "settings.json"
+            settings_path.write_text(
+                json.dumps(
+                    {
+                        "template_folder": str(root),
+                        "working_folder": str(root),
+                        "save_message_path": "messages",
+                        "save_attachments_path": "downloads",
+                        "save_attachment_types": [".png", ".zip"],
+                        "extract_saved_archives": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            message_path = root / "order.eml"
+            email = EmailMessage()
+            email.set_content("https://example.test/a.png https://example.test/b.pdf")
+            email.add_attachment(
+                b"zip data", maintype="application", subtype="zip", filename="design.zip"
+            )
+            message_path.write_bytes(email.as_bytes())
+
+            with (
+                patch.object(
+                    get_pdf_from_msg, "load_settings", return_value=load_settings(settings_path)
+                ),
+                patch.object(
+                    get_pdf_from_msg, "download_links", return_value=(0, [])
+                ) as download_links,
+                patch.object(get_pdf_from_msg, "extract_archives") as extract_archives,
+                patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=root),
+                patch.object(get_pdf_from_msg, "check_saved_files"),
+            ):
+                result = get_pdf_from_msg.process(message_path, dry_run=False)
+
+            self.assertEqual(result, 0)
+            self.assertEqual(download_links.call_args.args[0], ["https://example.test/a.png"])
+            self.assertEqual(download_links.call_args.args[2], [".png", ".zip"])
+            extract_archives.assert_not_called()
+
     def test_extracts_path_with_spaces_around_outlook_file_link(self) -> None:
         body = (
             r"\\10.0.0.10\too\Kliendid\NB "
@@ -98,8 +165,8 @@ class NetworkPathTests(unittest.TestCase):
                     return_value={
                         "save_message_path": "__",
                         "save_attachments_path": r"__\__ original files",
-                        "download_file_types": [".pdf"],
-                        "extract_archives": False,
+                        "save_attachment_types": [".pdf"],
+                        "extract_saved_archives": False,
                     },
                 ),
             ):
@@ -162,8 +229,8 @@ class NetworkPathTests(unittest.TestCase):
                     return_value={
                         "save_message_path": "__",
                         "save_attachments_path": "downloads",
-                        "download_file_types": [".pdf", ".zip"],
-                        "extract_archives": True,
+                        "save_attachment_types": [".pdf", ".zip"],
+                        "extract_saved_archives": True,
                     },
                 ),
                 patch.object(
@@ -171,6 +238,12 @@ class NetworkPathTests(unittest.TestCase):
                     "download_links",
                     side_effect=download_links,
                 ),
+                patch.object(
+                    get_pdf_from_msg,
+                    "read_existing_files_path",
+                    return_value=project_directory,
+                ),
+                patch.object(get_pdf_from_msg, "check_saved_files"),
             ):
                 result = get_pdf_from_msg.process(message_path, dry_run=False)
 
@@ -189,6 +262,383 @@ class NetworkPathTests(unittest.TestCase):
                 b"pdf in archive",
             )
             self.assertFalse((output_directory / "ignored.txt").exists())
+
+
+class ArchiveMatchingTests(unittest.TestCase):
+    def test_skipped_file_is_not_renamed_or_prompted_again(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            output = root / "output"
+            archive = root / "archive"
+            archive.mkdir()
+            message = SimpleNamespace(
+                subject="Order", body="100tk first\n200tk second", close=lambda: None
+            )
+            settings: dict[str, object] = {
+                "save_attachment_types": [".pdf"],
+                "extract_saved_archives": False,
+            }
+
+            def save_attachments(
+                message: object, directory: Path, dry_run: bool
+            ) -> tuple[list[Path], dict[Path, bytes]]:
+                files = [directory / "a-info.pdf", directory / "z-design.pdf"]
+                for path in files:
+                    path.write_bytes(path.name.encode())
+                return files, {}
+
+            prompted: list[str] = []
+
+            def select(
+                pdf: Path,
+                unmatched: dict[int, tuple[get_pdf_from_msg.OrderLine, str]],
+                patterns: get_pdf_from_msg.QuantityPatterns,
+            ) -> get_pdf_from_msg.OrderSelection:
+                prompted.append(pdf.name)
+                return "skip" if pdf.name == "a-info.pdf" else next(iter(unmatched))
+
+            with (
+                patch.object(get_pdf_from_msg, "load_settings", return_value=settings),
+                patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=archive),
+                patch.object(get_pdf_from_msg.extract_msg, "Message", return_value=message),
+                patch.object(get_pdf_from_msg, "save_attachments", side_effect=save_attachments),
+                patch.object(get_pdf_from_msg, "check_saved_files", wraps=check_saved_files) as crc,
+            ):
+                result = get_pdf_from_msg.process(
+                    root / "order.msg", False, output, order_selector=select
+                )
+
+            self.assertEqual(result, 0)
+            self.assertEqual(prompted, ["a-info.pdf", "z-design.pdf"])
+            self.assertTrue((output / "a-info.pdf").is_file())
+            self.assertTrue((output / "z-design-100tk.pdf").is_file())
+            self.assertFalse((root / "order_error.txt").exists())
+            self.assertEqual(len(crc.call_args.args[0]), 2)
+
+    def test_eml_checks_only_new_attachments_downloads_and_extracted_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            output = root / "output"
+            output.mkdir()
+            archive = root / "archive" / "nested"
+            archive.mkdir(parents=True)
+            existing = output / "existing.png"
+            existing.write_bytes(b"attachment")
+
+            for content, name in (
+                (b"attachment", "attachment"),
+                (b"download", "download"),
+                (b"extracted", "extracted"),
+            ):
+                crc = f"{zlib.crc32(content):08X}"
+                (archive / f"{name} {crc}.ai").write_bytes(content)
+
+            archive_contents = BytesIO()
+            with ZipFile(archive_contents, "w") as archive_file:
+                archive_file.writestr("nested/image.png", b"extracted")
+            email = EmailMessage()
+            email.set_content("https://example.test/remote.png")
+            email.add_attachment(
+                b"attachment", maintype="image", subtype="png", filename="attachment.png"
+            )
+            email.add_attachment(
+                archive_contents.getvalue(),
+                maintype="application",
+                subtype="zip",
+                filename="design.zip",
+            )
+            message_path = root / "order.eml"
+            message_path.write_bytes(email.as_bytes())
+
+            def download_links(
+                links: list[str], directory: Path, file_types: list[str], dry_run: bool
+            ) -> tuple[int, list[Path]]:
+                downloaded = directory / "remote.png"
+                downloaded.write_bytes(b"download")
+                return 0, [downloaded]
+
+            settings: dict[str, object] = {
+                "save_attachment_types": [".png", ".zip"],
+                "extract_saved_archives": True,
+            }
+            with (
+                patch.object(get_pdf_from_msg, "load_settings", return_value=settings),
+                patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=archive.parent),
+                patch.object(get_pdf_from_msg, "download_links", side_effect=download_links),
+            ):
+                self.assertEqual(get_pdf_from_msg.process(message_path, False, output), 0)
+
+            self.assertEqual(existing.read_bytes(), b"attachment")
+            self.assertTrue((output / "design.zip").exists())
+            for name in ("attachment.png", "remote.png", "image.png"):
+                self.assertFalse((output / name).exists())
+            copied = list((output / "ExistingFiles").iterdir())
+            self.assertEqual({path.read_bytes() for path in copied}, {b"attachment", b"download", b"extracted"})
+
+    def test_msg_checks_pdf_after_quantity_rename(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            output = root / "output"
+            archive = root / "archive"
+            archive.mkdir()
+            crc = f"{zlib.crc32(b'pdf content'):08X}"
+            (archive / f"source {crc}.ai").write_bytes(b"archived")
+            message = SimpleNamespace(
+                subject="Order", body="100tk artwork\n200tk other", close=lambda: None
+            )
+            settings: dict[str, object] = {
+                "save_attachment_types": [".pdf"],
+                "extract_saved_archives": False,
+            }
+
+            def save_attachments(
+                message: object, directory: Path, dry_run: bool
+            ) -> tuple[list[Path], dict[Path, bytes]]:
+                path = directory / "artwork.pdf"
+                path.write_bytes(b"pdf content")
+                return [path], {}
+
+            with (
+                patch.object(get_pdf_from_msg, "load_settings", return_value=settings),
+                patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=archive),
+                patch.object(get_pdf_from_msg.extract_msg, "Message", return_value=message),
+                patch.object(get_pdf_from_msg, "save_attachments", side_effect=save_attachments),
+            ):
+                self.assertEqual(get_pdf_from_msg.process(root / "order.msg", False, output), 0)
+
+            self.assertFalse((output / "artwork-100tk.pdf").exists())
+            self.assertFalse((root / "order_error.txt").exists())
+            self.assertEqual(
+                (output / "ExistingFiles" / f"source {crc} 100tk.ai").read_bytes(),
+                b"archived",
+            )
+
+    def test_msg_ignores_leftover_order_after_manual_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            output = root / "output"
+            archive = root / "archive"
+            archive.mkdir()
+            crc = f"{zlib.crc32(b'pdf content'):08X}"
+            (archive / f"source {crc}.ai").write_bytes(b"archived")
+            message = SimpleNamespace(
+                subject="Order", body="100tk first\n200tk second", close=lambda: None
+            )
+            settings: dict[str, object] = {
+                "save_attachment_types": [".pdf"],
+                "extract_saved_archives": False,
+            }
+
+            def save_attachments(
+                message: object, directory: Path, dry_run: bool
+            ) -> tuple[list[Path], dict[Path, bytes]]:
+                path = directory / "unmatched.pdf"
+                path.write_bytes(b"pdf content")
+                return [path], {}
+
+            with (
+                patch.object(get_pdf_from_msg, "load_settings", return_value=settings),
+                patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=archive),
+                patch.object(get_pdf_from_msg.extract_msg, "Message", return_value=message),
+                patch.object(get_pdf_from_msg, "save_attachments", side_effect=save_attachments),
+            ):
+                result = get_pdf_from_msg.process(
+                    root / "order.msg", False, output,
+                    order_selector=lambda pdf, unmatched, patterns: next(iter(unmatched)),
+                )
+
+            self.assertEqual(result, 0)
+            self.assertFalse((root / "order_error.txt").exists())
+            self.assertFalse((output / "unmatched-100tk.pdf").exists())
+            self.assertEqual(
+                (output / "ExistingFiles" / f"source {crc} 100tk.ai").read_bytes(),
+                b"archived",
+            )
+
+    def test_unmatched_order_remains_an_error_when_a_pdf_is_unprocessed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            output = root / "output"
+            archive = root / "archive"
+            archive.mkdir()
+            message = SimpleNamespace(
+                subject="Order", body="100tk first\n200tk second", close=lambda: None
+            )
+            settings: dict[str, object] = {
+                "save_attachment_types": [".pdf"],
+                "extract_saved_archives": False,
+            }
+
+            def save_attachments(
+                message: object, directory: Path, dry_run: bool
+            ) -> tuple[list[Path], dict[Path, bytes]]:
+                files = [directory / "artwork-a.pdf", directory / "artwork-b.pdf"]
+                for path in files:
+                    path.write_bytes(b"pdf content")
+                return files, {}
+
+            selections = iter([0, None])
+            with (
+                patch.object(get_pdf_from_msg, "load_settings", return_value=settings),
+                patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=archive),
+                patch.object(get_pdf_from_msg.extract_msg, "Message", return_value=message),
+                patch.object(get_pdf_from_msg, "save_attachments", side_effect=save_attachments),
+            ):
+                result = get_pdf_from_msg.process(
+                    root / "order.msg", False, output,
+                    order_selector=lambda pdf, unmatched, patterns: next(selections),
+                )
+
+            self.assertEqual(result, 1)
+            self.assertTrue((output / "artwork-a-100tk.pdf").exists())
+            self.assertTrue((output / "artwork-b.pdf").exists())
+            self.assertIn("second", (root / "order_error.txt").read_text(encoding="utf-8"))
+
+    def test_failed_archive_copy_does_not_remove_saved_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            output = root / "output"
+            output.mkdir()
+            saved = output / "artwork.pdf"
+            saved.write_bytes(b"artwork")
+            archive = root / "archive"
+            archive.mkdir()
+            crc = CRC32Computer().compute_file(saved)
+            (archive / f"source {crc}.ai").write_bytes(b"archive")
+
+            with patch("start_project.get_pdf_hash.shutil.copy2", side_effect=OSError("copy failed")):
+                with self.assertRaisesRegex(OSError, "copy failed"):
+                    check_saved_files([saved], output, archive)
+            self.assertEqual(saved.read_bytes(), b"artwork")
+
+    def test_missing_or_overlapping_archive_preserves_saved_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            output = root / "output"
+            output.mkdir()
+            saved = output / "artwork.pdf"
+            saved.write_bytes(b"artwork")
+
+            with self.assertRaises(OSError):
+                check_saved_files([saved], output, root / "missing")
+            with self.assertRaisesRegex(ValueError, "must not overlap"):
+                check_saved_files([saved], output, root)
+            self.assertEqual(saved.read_bytes(), b"artwork")
+
+    def test_dry_run_does_not_check_or_modify_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            message_path = root / "order.eml"
+            email = EmailMessage()
+            email.set_content("Test")
+            email.add_attachment(
+                b"artwork", maintype="image", subtype="png", filename="artwork.png"
+            )
+            message_path.write_bytes(email.as_bytes())
+            settings: dict[str, object] = {
+                "save_attachment_types": [".png"],
+                "extract_saved_archives": False,
+            }
+            with (
+                patch.object(get_pdf_from_msg, "load_settings", return_value=settings),
+                patch.object(get_pdf_from_msg, "check_saved_files") as check,
+            ):
+                self.assertEqual(get_pdf_from_msg.process(message_path, True, root / "output"), 0)
+            check.assert_not_called()
+            self.assertFalse((root / "output").exists())
+
+    def test_eskaro_download_manifest_is_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            output = root / "output"
+            archive = root / "archive"
+            archive.mkdir()
+            crc = f"{zlib.crc32(b'ftp file'):08X}"
+            (archive / f"artwork {crc}.ai").write_bytes(b"archived")
+            message_path = root / "order.msg"
+            message = SimpleNamespace(
+                subject="1234567 - Eskaro", body="", close=lambda: None
+            )
+            settings: dict[str, object] = {
+                "save_attachment_types": [".pdf"],
+                "extract_saved_archives": True,
+            }
+
+            def run_downloader(args: list[str], *, check: bool) -> SimpleNamespace:
+                downloaded = output / "ftp.pdf"
+                downloaded.write_bytes(b"ftp file")
+                Path(args[args.index("--output-manifest") + 1]).write_text(
+                    json.dumps([str(downloaded)]), encoding="utf-8"
+                )
+                return SimpleNamespace(returncode=0)
+
+            with (
+                patch.object(get_pdf_from_msg, "load_settings", return_value=settings),
+                patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=archive),
+                patch.object(get_pdf_from_msg.extract_msg, "Message", return_value=message),
+                patch.object(get_pdf_from_msg, "save_attachments", return_value=([], {})),
+                patch.object(get_pdf_from_msg.subprocess, "run", side_effect=run_downloader),
+            ):
+                self.assertEqual(get_pdf_from_msg.process(message_path, False, output), 0)
+
+            self.assertFalse((output / "ftp.pdf").exists())
+            self.assertEqual(
+                (output / "ExistingFiles" / f"artwork {crc}.ai").read_bytes(),
+                b"archived",
+            )
+
+    def test_eskaro_downloader_writes_manifest_of_downloads(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            output = root / "output"
+            manifest = root / "manifest.json"
+            downloaded = str(output / "_duplicates" / "artwork.pdf")
+            with (
+                patch.object(get_pdf_for_eskaro, "read_order_lines", return_value=["12345 artwork"]),
+                patch.object(get_pdf_for_eskaro, "read_quantities", return_value={}),
+                patch.object(
+                    get_pdf_for_eskaro,
+                    "download_file_by_code",
+                    return_value=(True, [downloaded]),
+                ),
+                patch.object(get_pdf_for_eskaro, "update_order_dimensions"),
+            ):
+                self.assertTrue(
+                    get_pdf_for_eskaro.download_files_from_list(
+                        str(root / "order.msg"), str(output), str(manifest)
+                    )
+                )
+            self.assertEqual(json.loads(manifest.read_text(encoding="utf-8")), [downloaded])
+
+    def test_eskaro_download_does_not_overwrite_existing_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output = Path(temporary_directory)
+            (output / "artwork.pdf").write_bytes(b"existing")
+            (output / "artwork (2)_100tk.pdf").write_bytes(b"existing quantity")
+
+            def download(remote: str, local: str) -> bool:
+                Path(local).write_bytes(b"new")
+                return True
+
+            with (
+                patch.object(get_pdf_for_eskaro, "find_orders_by_code", return_value=["12345 artwork"]),
+                patch.object(
+                    get_pdf_for_eskaro,
+                    "find_remote_files_by_code",
+                    return_value=[("artwork.pdf", "artwork.pdf")],
+                ),
+                patch.object(get_pdf_for_eskaro, "download_file_from_ftp", side_effect=download),
+            ):
+                success, files = get_pdf_for_eskaro.download_file_by_code(
+                    "12345", output_dir=str(output), quantities={"12345": "100tk"}
+                )
+
+            self.assertTrue(success)
+            self.assertEqual((output / "artwork.pdf").read_bytes(), b"existing")
+            self.assertEqual((output / "artwork (2)_100tk.pdf").read_bytes(), b"existing quantity")
+            self.assertIsNotNone(files)
+            assert files is not None
+            self.assertEqual(Path(files[0]).read_bytes(), b"new")
 
 
 if __name__ == "__main__":

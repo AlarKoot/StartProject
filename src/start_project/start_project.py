@@ -79,7 +79,9 @@ def is_downloadable_file(filename: str, download_file_types: list[str]) -> bool:
 
 def normalize_download_file_types(value: object) -> list[str]:
     if not isinstance(value, list) or not value:
-        raise ValueError("Setting 'download_file_types' must be a non-empty JSON array.")
+        raise ValueError(
+            "Setting 'save_attachment_types' must be a non-empty JSON array."
+        )
 
     file_types: list[str] = []
     for file_type in cast(list[object], value):
@@ -91,7 +93,7 @@ def normalize_download_file_types(value: object) -> list[str]:
             or "\\" in file_type
         ):
             raise ValueError(
-                "Every 'download_file_types' entry must be a filename extension "
+                "Every 'save_attachment_types' entry must be a filename extension "
                 "beginning with a dot."
             )
         normalized_type = file_type.casefold()
@@ -112,7 +114,9 @@ def load_settings(settings_path: Path = SETTINGS_FILE) -> dict[str, object]:
         raise ValueError(f"Settings file '{settings_path}' must contain a JSON object.")
     settings = cast(dict[str, object], settings)
 
-    required = ("template_folder", "destination_folder")
+    if "working_folder" not in settings and "destination_folder" in settings:
+        settings["working_folder"] = settings["destination_folder"]
+    required = ("template_folder", "working_folder")
     for key in required:
         value: object = settings.get(key)
         if not isinstance(value, str) or not value.strip():
@@ -142,16 +146,21 @@ def load_settings(settings_path: Path = SETTINGS_FILE) -> dict[str, object]:
         "save_attachments_path",
     )
 
-    download_file_types = normalize_download_file_types(
+    save_attachment_types = normalize_download_file_types(
         settings.get(
-            "download_file_types",
-            settings.get("download_attachment_types", DEFAULT_DOWNLOAD_FILE_TYPES),
+            "save_attachment_types",
+            settings.get(
+                "download_attachment_types",
+                settings.get("download_file_types", DEFAULT_DOWNLOAD_FILE_TYPES),
+            ),
         )
     )
 
-    extract_archives = settings.get("extract_archives", True)
-    if not isinstance(extract_archives, bool):
-        raise ValueError("Setting 'extract_archives' must be true or false.")
+    extract_saved_archives = settings.get(
+        "extract_saved_archives", settings.get("extract_archives", True)
+    )
+    if not isinstance(extract_saved_archives, bool):
+        raise ValueError("Setting 'extract_saved_archives' must be true or false.")
 
     client_names_value = settings.get("client_names", {})
     if not isinstance(client_names_value, dict):
@@ -217,11 +226,7 @@ def load_settings(settings_path: Path = SETTINGS_FILE) -> dict[str, object]:
         raise ValueError(
             "Setting 'open_after_processing' must be true or false."
         )
-    default_open_path_key = (
-        "download_attachment_path"
-        if "download_attachment_path" in settings
-        else "save_attachments_path"
-    )
+    default_open_path_key = "save_attachments_path"
     open_after_processing_path_value = settings.get(
         "open_after_processing_path",
         default_open_path_key,
@@ -237,15 +242,7 @@ def load_settings(settings_path: Path = SETTINGS_FILE) -> dict[str, object]:
         "download_attachment_path",
         "save_attachments_path",
     }:
-        referenced_path = settings.get(open_after_processing_path_value)
-        if referenced_path is None:
-            referenced_path = save_attachments_path_value
-        if not isinstance(referenced_path, str) or not referenced_path.strip():
-            raise ValueError(
-                f"Setting '{open_after_processing_path_value}' referenced by "
-                "'open_after_processing_path' must be a non-empty string."
-            )
-        open_after_processing_path_value = referenced_path
+        open_after_processing_path_value = save_attachments_path_value
     open_after_processing_path = relative_project_path(
         open_after_processing_path_value,
         "open_after_processing_path",
@@ -256,8 +253,8 @@ def load_settings(settings_path: Path = SETTINGS_FILE) -> dict[str, object]:
     }
     loaded_settings["save_message_path"] = save_message_path_value.strip()
     loaded_settings["save_attachments_path"] = save_attachments_path_value.strip()
-    loaded_settings["download_file_types"] = download_file_types
-    loaded_settings["extract_archives"] = extract_archives
+    loaded_settings["save_attachment_types"] = save_attachment_types
+    loaded_settings["extract_saved_archives"] = extract_saved_archives
     loaded_settings["client_names"] = client_names
     loaded_settings["client_name_exceptions"] = {"starts_with": starts_with}
     loaded_settings["client_name_suffixes"] = client_name_suffixes
@@ -534,7 +531,7 @@ def create_project(
 
     settings = load_settings(settings_path)
     template = Path(cast(str, settings["template_folder"])).expanduser()
-    destination_root = Path(cast(str, settings["destination_folder"])).expanduser()
+    destination_root = Path(cast(str, settings["working_folder"])).expanduser()
     save_message_path = relative_project_path(
         cast(str, settings["save_message_path"])
     )
@@ -614,9 +611,12 @@ def create_project(
 def main(args: list[str] | None = None) -> int:
     launched_at = datetime.now(timezone.utc)
     arguments = sys.argv[1:] if args is None else args
+    create_only = bool(arguments and arguments[0] == "--create-only")
+    if create_only:
+        arguments = arguments[1:]
     if len(arguments) != 1:
         print(
-            "Usage: StartProject.py <Outlook-message.msg-or-eml>",
+            "Usage: python -m start_project [--create-only] <Outlook-message.msg-or-eml>",
             file=sys.stderr,
         )
         return 2
@@ -649,6 +649,15 @@ def main(args: list[str] | None = None) -> int:
             f"{'yes' if open_after_processing else 'no'}"
         )
         print(f"OPEN_AFTER_PROCESSING_PATH={open_after_processing_path}")
+        if not create_only:
+            try:
+                if read_by_default:
+                    from .get_pdf_from_msg import process
+
+                    return process(message_path, dry_run=False)
+            finally:
+                if open_after_processing:
+                    reveal_project_folder(open_after_processing_path)
     except (OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

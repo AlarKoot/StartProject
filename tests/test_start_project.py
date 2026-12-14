@@ -1,10 +1,14 @@
 import json
+import zlib
+from email.message import EmailMessage
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from start_project import start_project
+from start_project import get_pdf_from_msg
+from start_project.get_pdf_hash import read_existing_files_path
 
 
 def test_create_project_saves_message_in_nested_save_path(
@@ -23,7 +27,7 @@ def test_create_project_saves_message_in_nested_save_path(
         json.dumps(
             {
                 "template_folder": str(template),
-                "destination_folder": str(destination),
+                "working_folder": str(destination),
                 "save_message_path": r"__\__ original files",
             }
         ),
@@ -100,3 +104,198 @@ def test_load_settings_rejects_absolute_or_parent_message_paths(
 
     with pytest.raises(ValueError, match="relative folder path"):
         start_project.load_settings(settings_path)
+
+
+def test_load_settings_uses_save_attachment_types_as_the_single_setting(
+    tmp_path: Path,
+) -> None:
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "template_folder": str(tmp_path),
+                "destination_folder": str(tmp_path),
+                "save_message_path": "__",
+                "save_attachment_types": [".png"],
+                "download_attachment_types": [".jpg"],
+                "download_file_types": [".pdf"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    settings = start_project.load_settings(settings_path)
+
+    assert settings["save_attachment_types"] == [".png"]
+    assert "download_attachment_types" not in settings
+    assert "download_file_types" not in settings
+
+
+def test_load_settings_prefers_save_message_path_and_normalizes_legacy_key(
+    tmp_path: Path,
+) -> None:
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "template_folder": str(tmp_path),
+                "destination_folder": str(tmp_path),
+                "save_message_path": "current",
+                "download_message_path": "legacy",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    settings = start_project.load_settings(settings_path)
+
+    assert settings["save_message_path"] == "current"
+    assert "download_message_path" not in settings
+
+
+def test_load_settings_prefers_save_attachments_path_for_open_path_alias(
+    tmp_path: Path,
+) -> None:
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "template_folder": str(tmp_path),
+                "destination_folder": str(tmp_path),
+                "save_message_path": "messages",
+                "save_attachments_path": "current-attachments",
+                "download_attachment_path": "legacy-attachments",
+                "open_after_processing_path": "download_attachment_path",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    settings = start_project.load_settings(settings_path)
+
+    assert settings["save_attachments_path"] == "current-attachments"
+    assert settings["open_after_processing_path"] == "current-attachments"
+    assert "download_attachment_path" not in settings
+
+
+def test_renamed_settings_control_loading_and_archive_folder(tmp_path: Path) -> None:
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "template_folder": str(tmp_path),
+                "working_folder": str(tmp_path / "work"),
+                "destination_folder": str(tmp_path / "old-work"),
+                "archive_folder": "archive",
+                "existing_files_folder": "old-archive",
+                "save_message_path": "messages",
+                "save_attachment_types": [".PNG", ".png"],
+                "download_attachment_types": [".pdf"],
+                "extract_saved_archives": False,
+                "extract_archives": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    settings = start_project.load_settings(settings_path)
+    assert settings["working_folder"] == str(tmp_path / "work")
+    assert settings["save_attachment_types"] == [".png"]
+    assert settings["extract_saved_archives"] is False
+    assert read_existing_files_path(settings_path) == tmp_path / "archive"
+
+
+def test_invalid_renamed_extract_setting_is_rejected(tmp_path: Path) -> None:
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "template_folder": str(tmp_path),
+                "working_folder": str(tmp_path),
+                "save_message_path": "messages",
+                "extract_saved_archives": "false",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="extract_saved_archives"):
+        start_project.load_settings(settings_path)
+
+
+@pytest.mark.parametrize("archive_exists", [True, False])
+def test_cli_processes_message_and_opens_folder_even_on_archive_failure(
+    tmp_path: Path, archive_exists: bool
+) -> None:
+    template = tmp_path / "template"
+    template.mkdir()
+    archive = tmp_path / "archive"
+    if archive_exists:
+        archive.mkdir()
+        crc = f"{zlib.crc32(b'artwork'):08X}"
+        (archive / f"source {crc}.ai").write_bytes(b"archived")
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "template_folder": str(template),
+                "working_folder": str(tmp_path / "work"),
+                "save_message_path": "messages",
+                "save_attachments_path": "attachments",
+                "save_attachment_types": [".pdf"],
+                "extract_saved_archives": False,
+                "read_message_data_by_default": True,
+                "open_after_processing": True,
+                "open_after_processing_path": "attachments",
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = start_project.load_settings(settings_path)
+    message_path = tmp_path / "order.eml"
+    email = EmailMessage()
+    email["Subject"] = "1234567 - Sample"
+    email.set_content("Order")
+    email.add_attachment(
+        b"artwork", maintype="application", subtype="pdf", filename="artwork.pdf"
+    )
+    message_path.write_bytes(email.as_bytes())
+
+    with (
+        patch.object(start_project, "load_settings", return_value=settings),
+        patch.object(get_pdf_from_msg, "load_settings", return_value=settings),
+        patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=archive),
+        patch.object(start_project, "set_folder_creation_time"),
+        patch.object(start_project, "pin_folder_to_quick_access"),
+        patch.object(start_project, "reveal_project_folder") as reveal,
+    ):
+        result = start_project.main([str(message_path)])
+
+    project = next((tmp_path / "work").iterdir())
+    output = project / "attachments"
+    reveal.assert_called_once_with(output)
+    if archive_exists:
+        assert result == 0
+        assert (output / "ExistingFiles" / f"source {crc}.ai").read_bytes() == b"archived"
+        assert not (output / "artwork.pdf").exists()
+    else:
+        assert result == 1
+        assert (output / "artwork.pdf").read_bytes() == b"artwork"
+
+
+def test_cli_create_only_does_not_process_or_open(tmp_path: Path) -> None:
+    settings = {
+        "save_message_path": "messages",
+        "read_message_data_by_default": True,
+        "open_after_processing": True,
+        "open_after_processing_path": "attachments",
+    }
+    with (
+        patch.object(start_project, "create_project", return_value=tmp_path),
+        patch.object(start_project, "load_settings", return_value=settings),
+        patch.object(start_project, "reveal_project_folder") as reveal,
+        patch.object(get_pdf_from_msg, "process") as process,
+    ):
+        assert start_project.main(["--create-only", str(tmp_path / "order.msg")]) == 0
+    process.assert_not_called()
+    reveal.assert_not_called()

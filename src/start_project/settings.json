@@ -1,23 +1,19 @@
 {
   "template_folder": "C:\\Users\\Alar\\Documents\\_Templates\\0000000",
-  "destination_folder": "C:\\_Work",
-  "existing_files_folder": "C:\\_Existing files",
-  "download_message_path": "__\\__ original files",
-  "download_attachment_path": "__",
-  "download_attachment_types": [
+  "working_folder": "C:\\_Work",
+  "archive_folder": "C:\\_Existing files",
+  "save_message_path": "__\\__ original files",
+  "save_attachments_path": "__",
+  "save_attachment_types": [
     ".pdf",
     ".ai",
     ".eps",
+    ".indd",
     ".svg",
-    ".png",
     ".zip",
-    ".7zip",
-    ".jpg",
-    ".jpeg",
-    ".tif",
-    ".tiff"
+    ".7zip"
   ],
-  "extract_archives": true,
+  "extract_saved_archives": true,
   "client_names": {
     "Koopia Niini & Rauam": "koopianiini",
     "Agenda Public Relations": "agenda",
@@ -78,15 +74,5 @@
     "tki",
     "pcs",
     "шт"
-  ],
-  "save_message_path": "__\\__ original files",
-  "save_attachments_path": "__",
-  "download_file_types": [
-    ".pdf",
-    ".ai",
-    ".eps",
-    ".svg",
-    ".zip",
-    ".7zip"
   ]
 }

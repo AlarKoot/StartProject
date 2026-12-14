@@ -9,6 +9,7 @@ import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from threading import Event
 from typing import cast
 
 from PySide6.QtCore import QMimeData, QThread, Qt, Signal
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -50,7 +52,13 @@ from .ftp_settings import (
     read_ftp_sites,
     validate_ftp_site,
 )
-from .get_pdf_from_msg import process as process_msg
+from .get_pdf_from_msg import (
+    OrderLine,
+    OrderSelection,
+    QuantityPatterns,
+    possible_order_matches,
+    process as process_msg,
+)
 from .outlook_drop import has_virtual_message, virtual_message_from_mime_data
 from .start_project import (
     DEFAULT_DOWNLOAD_FILE_TYPES,
@@ -157,6 +165,7 @@ class ProjectCreationWorker(QThread):
     creation_failed = Signal(str)
 <<<<<<< HEAD
     attachment_processing_finished = Signal(bool, str)
+    order_selection_requested = Signal(str, list)
 
     def __init__(
         self,
@@ -168,6 +177,37 @@ class ProjectCreationWorker(QThread):
         self.message_path = message_path
         self.message_payload = message_payload
         self.extract_attachments = extract_attachments
+        self._selection_ready = Event()
+        self._selection_index: int | None = None
+
+    def select_order(
+        self,
+        pdf: Path,
+        unmatched: dict[int, tuple[OrderLine, str]],
+        patterns: QuantityPatterns,
+    ) -> OrderSelection:
+        row_ids = list(unmatched)
+        candidates = possible_order_matches(pdf, unmatched, patterns)
+        choices = [
+            f"{number}. {unmatched[row_id][0].quantity} {patterns.destination} - "
+            f"{unmatched[row_id][1]}"
+            f"{' (filename candidate)' if row_id in candidates else ''}"
+            for number, row_id in enumerate(row_ids, start=1)
+        ]
+        choices.append("Skip this file")
+        self._selection_index = None
+        self._selection_ready.clear()
+        self.order_selection_requested.emit(pdf.name, choices)
+        self._selection_ready.wait()
+        if self._selection_index is None:
+            return None
+        if self._selection_index == len(row_ids):
+            return "skip"
+        return row_ids[self._selection_index]
+
+    def complete_order_selection(self, index: int | None) -> None:
+        self._selection_index = index
+        self._selection_ready.set()
 
     def run(self) -> None:
         try:
@@ -231,6 +271,7 @@ class ProjectCreationWorker(QThread):
                                 saved_message,
                                 dry_run=False,
                                 output_dir=output_directory,
+                                order_selector=self.select_order,
                             )
                         if result != 0:
                             details = (
@@ -243,14 +284,19 @@ class ProjectCreationWorker(QThread):
                     except (OSError, ValueError) as error:
                         self.attachment_processing_finished.emit(
                             False,
-                            "Project created, but attachments could not be saved: "
+                            "Project created, but message processing did not complete: "
                             f"{error}",
                         )
                     else:
+                        archive_matches = [
+                            line for line in stdout.getvalue().splitlines()
+                            if line.startswith("Copied existing archived file ")
+                        ]
                         self.attachment_processing_finished.emit(
                             True,
                             f"Message attachments and downloads saved to: "
-                            f"{output_directory}",
+                            f"{output_directory}"
+                            + ("\n" + "\n".join(archive_matches) if archive_matches else ""),
                         )
             if cast(bool, settings["open_after_processing"]):
                 reveal_project_folder(
@@ -261,8 +307,8 @@ class ProjectCreationWorker(QThread):
 class SettingsTab(QWidget):
     PATH_SETTING_KEYS = (
         "template_folder",
-        "destination_folder",
-        "existing_files_folder",
+        "working_folder",
+        "archive_folder",
     )
 
     def __init__(
@@ -280,8 +326,8 @@ class SettingsTab(QWidget):
         form = QFormLayout()
         for key, label in (
             ("template_folder", "Template folder"),
-            ("destination_folder", "Destination folder"),
-            ("existing_files_folder", "Existing files folder"),
+            ("working_folder", "Working folder"),
+            ("archive_folder", "Archive folder"),
         ):
             field, browse_button = self._create_folder_field(key)
             row = QWidget()
@@ -301,13 +347,13 @@ class SettingsTab(QWidget):
             r"Relative path, e.g. __\__ original files"
         )
         form.addRow("Save attachments path", self.save_attachments_path_field)
-        self.download_file_types_field = QLineEdit()
-        self.download_file_types_field.setPlaceholderText(
+        self.save_attachment_types_field = QLineEdit()
+        self.save_attachment_types_field.setPlaceholderText(
             ", ".join(DEFAULT_DOWNLOAD_FILE_TYPES)
         )
-        form.addRow("Download file types", self.download_file_types_field)
-        self.extract_archives_checkbox = QCheckBox("Extract downloaded archives")
-        form.addRow("Archives", self.extract_archives_checkbox)
+        form.addRow("Download file types", self.save_attachment_types_field)
+        self.extract_saved_archives_checkbox = QCheckBox("Extract downloaded archives")
+        form.addRow("Archives", self.extract_saved_archives_checkbox)
         self.logging_checkbox = QCheckBox("Enable logging")
         form.addRow("Logging", self.logging_checkbox)
         layout.addLayout(form)
@@ -363,6 +409,10 @@ class SettingsTab(QWidget):
                 f"Settings file '{self.settings_path}' must contain a JSON object."
             )
         settings = cast(dict[str, object], settings)
+        if "working_folder" not in settings and "destination_folder" in settings:
+            settings["working_folder"] = settings["destination_folder"]
+        if "archive_folder" not in settings and "existing_files_folder" in settings:
+            settings["archive_folder"] = settings["existing_files_folder"]
         for key in self.PATH_SETTING_KEYS:
             value = settings.get(key)
             if not isinstance(value, str) or not value.strip():
@@ -373,16 +423,13 @@ class SettingsTab(QWidget):
             bool,
             normalized_settings["read_message_data_by_default"],
         )
-        settings.setdefault(
-            "save_message_path",
-            settings.get("message_subfolder", ""),
-        )
-        settings.setdefault(
-            "save_attachments_path",
-            settings["save_message_path"],
-        )
-        settings["download_file_types"] = normalized_settings["download_file_types"]
-        settings["extract_archives"] = normalized_settings["extract_archives"]
+        settings["save_message_path"] = normalized_settings["save_message_path"]
+        settings["save_attachments_path"] = normalized_settings[
+            "save_attachments_path"
+        ]
+        settings.pop("download_file_types", None)
+        settings["save_attachment_types"] = normalized_settings["save_attachment_types"]
+        settings["extract_saved_archives"] = normalized_settings["extract_saved_archives"]
 
         ftp_settings = load_ftp_site_settings(self.ftp_settings_path)
         logging = ftp_settings.get("logging", "Off")
@@ -407,11 +454,11 @@ class SettingsTab(QWidget):
         self.save_attachments_path_field.setText(
             str(settings["save_attachments_path"])
         )
-        self.download_file_types_field.setText(
-            ", ".join(cast(list[str], settings["download_file_types"]))
+        self.save_attachment_types_field.setText(
+            ", ".join(cast(list[str], settings["save_attachment_types"]))
         )
-        self.extract_archives_checkbox.setChecked(
-            cast(bool, settings["extract_archives"])
+        self.extract_saved_archives_checkbox.setChecked(
+            cast(bool, settings["extract_saved_archives"])
         )
         self.logging_checkbox.setChecked(
             str(settings.get("logging", "On")).casefold() == "on"
@@ -430,17 +477,17 @@ class SettingsTab(QWidget):
         )
         raw_file_types = [
             item.strip()
-            for item in self.download_file_types_field.text().split(",")
+            for item in self.save_attachment_types_field.text().split(",")
             if item.strip()
         ]
         try:
-            values["download_file_types"] = normalize_download_file_types(
+            values["save_attachment_types"] = normalize_download_file_types(
                 raw_file_types
             )
         except ValueError as error:
             self._show_status(str(error), error=True)
             return
-        values["extract_archives"] = self.extract_archives_checkbox.isChecked()
+        values["extract_saved_archives"] = self.extract_saved_archives_checkbox.isChecked()
         values["logging"] = "On" if self.logging_checkbox.isChecked() else "Off"
         for key in (*self.PATH_SETTING_KEYS, "save_message_path", "save_attachments_path"):
             if not str(values[key]).strip():
@@ -464,6 +511,12 @@ class SettingsTab(QWidget):
         try:
             settings = self._read_settings()
             settings.update(values)
+            settings.pop("download_message_path", None)
+            settings.pop("download_attachment_path", None)
+            settings.pop("destination_folder", None)
+            settings.pop("existing_files_folder", None)
+            settings.pop("download_attachment_types", None)
+            settings.pop("extract_archives", None)
             settings.pop("message_subfolder", None)
             settings.pop("logging", None)
 
@@ -685,6 +738,7 @@ class App(QMainWindow):
         )
         self.worker.project_created.connect(self.project_created)
         self.worker.creation_failed.connect(self.creation_failed)
+        self.worker.order_selection_requested.connect(self.select_order)
         self.worker.attachment_processing_finished.connect(
             self.attachment_processing_finished
         )
@@ -697,6 +751,21 @@ class App(QMainWindow):
 >>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
         self.worker.finished.connect(self.creation_finished)
         self.worker.start()
+
+    def select_order(self, filename: str, choices: list[str]) -> None:
+        worker = self.worker
+        if worker is None:
+            return
+        selection: int | None = None
+        try:
+            selected, accepted = QInputDialog.getItem(
+                self, "Match PDF to order", f"Select an order row for {filename}:",
+                choices, 0, False,
+            )
+            if accepted:
+                selection = choices.index(selected)
+        finally:
+            worker.complete_order_selection(selection)
 
     def project_created(self, folder: str) -> None:
 <<<<<<< HEAD

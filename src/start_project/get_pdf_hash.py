@@ -50,10 +50,10 @@ def read_existing_files_path(config_path: Path = EXISTING_FILES_CONFIG) -> Path:
 
     if not isinstance(settings, dict):
         raise ValueError(f"Settings file must contain a JSON object: {config_path}")
-    configured_path = settings.get("existing_files_folder")
+    configured_path = settings.get("archive_folder", settings.get("existing_files_folder"))
     if not isinstance(configured_path, str) or not configured_path.strip():
         raise ValueError(
-            f"Settings must contain a non-empty 'existing_files_folder': {config_path}"
+            f"Settings must contain a non-empty 'archive_folder': {config_path}"
         )
 
     archive_path = Path(configured_path.strip()).expanduser()
@@ -154,10 +154,10 @@ def copy_matching_archived_files(working_folder: Path, archived_folder: Path, pr
             print("No processed files with CRC32 hashes to compare against archived files.")
         return
 
-    deleted_hashes: set[str] = set()
     def raise_walk_error(error: OSError) -> None:
         raise error
 
+    archive_matches: Dict[str, List[Path]] = {}
     for root, _, filenames in os.walk(archived_folder, onerror=raise_walk_error):
         for filename in filenames:
             archive_path = Path(root) / filename
@@ -168,28 +168,55 @@ def copy_matching_archived_files(working_folder: Path, archived_folder: Path, pr
                     name,
                     re.IGNORECASE,
                 ):
-                    quantity_match = re.search(
-                        r"(?<![A-Za-z0-9])\d+tk(?![A-Za-z0-9])",
-                        Path(hash_to_files[hashv][0]).stem,
-                        re.IGNORECASE,
-                    )
-                    quantity_suffix = f" {quantity_match.group(0)}" if quantity_match else ""
-                    dest = existing_files_folder / f"{archive_path.stem}{quantity_suffix}{archive_path.suffix}"
-                    existing_files_folder.mkdir(parents=True, exist_ok=True)
-                    if dest.exists():
-                        dest = existing_files_folder / f"{archive_path.stem}{quantity_suffix}_{uuid.uuid4().hex[:8]}{archive_path.suffix}"
-                    shutil.copy2(archive_path, dest)
-                    if verbose:
-                        print(f"Copied existing archived file '{archive_path.name}' to '{dest}'")
-                    if hashv not in deleted_hashes:
-                        for wf in hash_to_files[hashv]:
-                            p = Path(wf)
-                            if p.exists():
-                                p.unlink()
-                                if verbose:
-                                    print(f"Deleted working file with matching CRC32: '{wf}'")
-                        deleted_hashes.add(hashv)
+                    archive_matches.setdefault(hashv, []).append(archive_path)
                     break
+
+    for hashv, matches in archive_matches.items():
+        quantity_match = re.search(
+            r"(?<![A-Za-z0-9])\d+tk(?![A-Za-z0-9])",
+            Path(hash_to_files[hashv][0]).stem,
+            re.IGNORECASE,
+        )
+        quantity_suffix = f" {quantity_match.group(0)}" if quantity_match else ""
+        existing_files_folder.mkdir(parents=True, exist_ok=True)
+        for archive_path in matches:
+            dest = existing_files_folder / (
+                f"{archive_path.stem}{quantity_suffix}{archive_path.suffix}"
+            )
+            if dest.exists() or dest.is_symlink():
+                dest = existing_files_folder / (
+                    f"{archive_path.stem}{quantity_suffix}_{uuid.uuid4().hex[:8]}"
+                    f"{archive_path.suffix}"
+                )
+            shutil.copy2(archive_path, dest)
+            if verbose:
+                print(f"Copied existing archived file '{archive_path.name}' to '{dest}'")
+        for wf in hash_to_files[hashv]:
+            p = Path(wf)
+            p.unlink()
+            if verbose:
+                print(f"Deleted working file with matching CRC32: '{wf}'")
+
+
+def check_saved_files(
+    files: list[Path], output_directory: Path, archived_folder: Path
+) -> None:
+    if not files:
+        return
+    output_path = output_directory.resolve()
+    archive_path = archived_folder.resolve()
+    if output_path.is_relative_to(archive_path) or archive_path.is_relative_to(output_path):
+        raise ValueError("The attachment and archive folders must not overlap.")
+    if (output_directory / "ExistingFiles").is_symlink():
+        raise ValueError("The ExistingFiles folder must not be a symbolic link.")
+
+    crc = CRC32Computer()
+    processed: List[Dict[str, str]] = []
+    for path in dict.fromkeys(files):
+        if not path.resolve().is_relative_to(output_path) or not path.is_file():
+            raise ValueError(f"Saved file is not a file inside the output folder: {path}")
+        processed.append({"FullName": str(path), "Hash": crc.compute_file(path)})
+    copy_matching_archived_files(output_directory, archived_folder, processed, verbose=True)
 
 def main():
     parser = argparse.ArgumentParser(description="Append CRC32 hash to PDF filenames in a folder")

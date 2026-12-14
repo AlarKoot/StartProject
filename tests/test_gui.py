@@ -156,7 +156,10 @@ def test_settings_tab_updates_editable_settings_and_preserves_other_values(
         "template_folder": r"C:\template",
         "destination_folder": r"C:\destination",
         "existing_files_folder": r"C:\existing",
+        "download_message_path": "legacy-message-path",
+        "download_attachment_path": "legacy-attachment-path",
         "message_subfolder": "__",
+        "download_file_types": [".pdf"],
         "logging": "On",
         "client_names": {"Example": "example"},
     }
@@ -165,24 +168,28 @@ def test_settings_tab_updates_editable_settings_and_preserves_other_values(
 
     assert tab.logging_checkbox.isChecked()
     tab.path_fields["template_folder"].setText(r"D:\new-template")
-    tab.path_fields["destination_folder"].setText(r"D:\new-destination")
-    tab.path_fields["existing_files_folder"].setText(r"D:\new-existing")
+    tab.path_fields["working_folder"].setText(r"D:\new-destination")
+    tab.path_fields["archive_folder"].setText(r"D:\new-existing")
     tab.save_message_path_field.setText("__")
     tab.save_attachments_path_field.setText(r"__\__ original files")
-    tab.download_file_types_field.setText(
+    tab.save_attachment_types_field.setText(
         ".pdf, .ai, .eps, .svg, .png, .zip, .7zip, .jpg, .jpeg, .tif, .tiff"
     )
-    tab.extract_archives_checkbox.setChecked(True)
+    tab.extract_saved_archives_checkbox.setChecked(True)
     tab.logging_checkbox.setChecked(False)
     tab.save_button.click()
 
     saved_settings = json.loads(settings_path.read_text(encoding="utf-8"))
     assert saved_settings["template_folder"] == r"D:\new-template"
-    assert saved_settings["destination_folder"] == r"D:\new-destination"
-    assert saved_settings["existing_files_folder"] == r"D:\new-existing"
+    assert saved_settings["working_folder"] == r"D:\new-destination"
+    assert saved_settings["archive_folder"] == r"D:\new-existing"
+    assert "destination_folder" not in saved_settings
+    assert "existing_files_folder" not in saved_settings
     assert saved_settings["save_message_path"] == "__"
+    assert "download_message_path" not in saved_settings
     assert saved_settings["save_attachments_path"] == r"__\__ original files"
-    assert saved_settings["download_file_types"] == [
+    assert "download_attachment_path" not in saved_settings
+    assert saved_settings["save_attachment_types"] == [
         ".pdf",
         ".ai",
         ".eps",
@@ -195,7 +202,8 @@ def test_settings_tab_updates_editable_settings_and_preserves_other_values(
         ".tif",
         ".tiff",
     ]
-    assert saved_settings["extract_archives"] is True
+    assert saved_settings["extract_saved_archives"] is True
+    assert "download_file_types" not in saved_settings
     assert "message_subfolder" not in saved_settings
     assert "logging" not in saved_settings
     saved_ftp_settings = json.loads(ftp_settings_path.read_text(encoding="utf-8"))
@@ -204,10 +212,10 @@ def test_settings_tab_updates_editable_settings_and_preserves_other_values(
     assert saved_settings["client_names"] == {"Example": "example"}
     assert not list(tmp_path.glob(".settings.json.*.tmp"))
     assert not list(tmp_path.glob(".ftp_list.json.*.tmp"))
-    tab.extract_archives_checkbox.setChecked(False)
+    tab.extract_saved_archives_checkbox.setChecked(False)
     tab.save_button.click()
     assert json.loads(settings_path.read_text(encoding="utf-8"))[
-        "extract_archives"
+        "extract_saved_archives"
     ] is False
     tab.close()
 
@@ -280,8 +288,8 @@ def test_worker_processes_attachments_in_configured_folder(
             return_value={
                 "save_message_path": "__",
                 "save_attachments_path": r"__\__ original files",
-                "download_file_types": [".pdf"],
-                "extract_archives": True,
+                "save_attachment_types": [".pdf"],
+                "extract_saved_archives": True,
                 "open_after_processing": True,
                 "open_after_processing_path": r"__\__ original files",
             },
@@ -306,6 +314,7 @@ def test_worker_processes_attachments_in_configured_folder(
         message_folder / f"order{extension}",
         dry_run=False,
         output_dir=project_folder / "__" / "__ original files",
+        order_selector=worker.select_order,
     )
     reveal_project_folder.assert_called_once_with(
         project_folder / "__" / "__ original files"
