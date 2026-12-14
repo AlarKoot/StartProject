@@ -1,7 +1,7 @@
 from pathlib import Path
 from unittest.mock import patch
 
-from start_project.attachments import extract_message_attachments
+from start_project.messages.attachments import extract_message_attachments
 
 
 def test_extracts_eml_attachments_to_message_folder_without_overwriting(
@@ -76,7 +76,7 @@ def test_extracts_all_msg_attachment_types_with_safe_filenames(
             pass
 
     with patch(
-        "start_project.attachments.extract_msg.Message",
+        "start_project.messages.attachments.extract_msg.Message",
         return_value=Message(),
     ):
         extracted = extract_message_attachments(message_path)

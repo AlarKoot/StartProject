@@ -3,7 +3,7 @@ from zipfile import ZipFile
 
 import py7zr
 
-from start_project.archive_utils import extract_archives
+from start_project.files.archive_utils import extract_archives
 
 
 def test_extracts_only_allowed_files_and_blocks_zip_path_traversal(

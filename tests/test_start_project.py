@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import zlib
 from email.message import EmailMessage
 from pathlib import Path
@@ -8,7 +10,19 @@ import pytest
 
 from start_project import start_project
 from start_project import get_pdf_from_msg
-from start_project.get_pdf_hash import read_existing_files_path
+from start_project.files.get_pdf_hash import read_existing_files_path
+
+
+@pytest.mark.parametrize("as_module", [True, False])
+def test_hash_utility_legacy_entry_point(as_module: bool) -> None:
+    if as_module:
+        command = [sys.executable, "-m", "start_project.get_pdf_hash", "--help"]
+    else:
+        script = Path(__file__).resolve().parents[1] / "src" / "start_project" / "get_pdf_hash.py"
+        command = [sys.executable, str(script), "--help"]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert "CRC32" in result.stdout
 
 
 def test_create_project_saves_message_in_nested_save_path(

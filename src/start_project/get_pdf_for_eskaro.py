@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import time
 import urllib.request
 from collections.abc import Iterator
@@ -13,18 +14,15 @@ from typing import Any, Literal, cast
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
-if __package__:
-    from .ftp_settings import (
-        DEFAULT_FTP_SITE,
-        FTP_SETTINGS_FILE,
-        load_ftp_site_settings,
-    )
-else:
-    from ftp_settings import (
-        DEFAULT_FTP_SITE,
-        FTP_SETTINGS_FILE,
-        load_ftp_site_settings,
-    )
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from start_project.ftp_settings import (
+    DEFAULT_FTP_SITE,
+    FTP_SETTINGS_FILE,
+    load_ftp_site_settings,
+)
+from start_project.quantity import load_quantity_settings, parse_integer_quantity
 
 FTP_SITE_NAME = DEFAULT_FTP_SITE
 SETTINGS_FILE = str(FTP_SETTINGS_FILE)
@@ -38,68 +36,23 @@ class FtpCredentialsError(RuntimeError):
     """Raised when FTP credentials cannot be read from the system keyring."""
 
 
-def load_quantity_mapping(settings_path: Path = QUANTITY_SETTINGS_FILE) -> tuple[str, list[str]]:
-    try:
-        settings: object = json.loads(settings_path.read_text(encoding="utf-8"))
-    except OSError as error:
-        raise ValueError(f"Could not read quantity settings '{settings_path}': {error}") from error
-    except json.JSONDecodeError as error:
-        raise ValueError(f"Invalid JSON in quantity settings '{settings_path}': {error}") from error
-
-    if not isinstance(settings, dict):
-        raise ValueError(f"'{settings_path}' must contain a JSON settings object.")
-
-    quantity_settings = cast(dict[str, object], settings)
-    destination = quantity_settings.get("quantity_destination")
-    sources = quantity_settings.get("quantity_source")
-    if not isinstance(destination, str) or not destination or not destination.isalnum():
-        raise ValueError(
-            f"'{settings_path}' must contain an alphanumeric 'quantity_destination'."
-        )
-    if not isinstance(sources, list) or not sources:
-        raise ValueError(
-            f"'{settings_path}' must contain a non-empty 'quantity_source' list."
-        )
-
-    source_units: list[str] = []
-    for unit in cast(list[object], sources):
-        if not isinstance(unit, str) or not unit or not unit.isalnum():
-            raise ValueError(
-                f"Every quantity unit in '{settings_path}' must be a non-empty "
-                "alphanumeric string."
-            )
-        source_units.append(unit)
-
-    units = [destination, *source_units]
-    if len({unit.casefold() for unit in units}) != len(units):
-        raise ValueError(f"Quantity units in '{settings_path}' must be unique.")
-    return destination, source_units
-
-
-QUANTITY_DESTINATION, QUANTITY_SOURCE = load_quantity_mapping()
-QUANTITY_UNITS = (QUANTITY_DESTINATION, *QUANTITY_SOURCE)
+QUANTITY_DESTINATION, QUANTITY_SOURCE = load_quantity_settings(QUANTITY_SETTINGS_FILE)
 QUANTITY_FILENAME_SUFFIX = re.compile(
-    r"[-_](?:\d+\s*[x×]\s*)?\d+(?:[.,]\d+)?\s*(?:"
-    + "|".join(re.escape(unit) for unit in sorted(QUANTITY_UNITS, key=len, reverse=True))
-    + r")$",
+    rf"[-_](?:\d+\s*[x×]\s*)?(?:{QUANTITY_SOURCE.pattern})$",
     re.IGNORECASE,
 )
 
 
 def normalize_quantity(value: str, product_code: str) -> str:
-    match = re.fullmatch(r"(\d+(?:[.,]\d+)?)([A-Za-z]*)", value)
-    if match is None:
+    value = value.strip()
+    match = QUANTITY_SOURCE.fullmatch(value)
+    number = match.group("quantity") if match is not None else value
+    try:
+        quantity = parse_integer_quantity(number)
+    except ValueError as error:
         raise ValueError(
             f"Invalid quantity for product code {product_code}: {value!r}"
-        )
-    quantity, source_unit = match.groups()
-    if source_unit and source_unit.casefold() not in {
-        unit.casefold() for unit in QUANTITY_UNITS
-    }:
-        raise ValueError(
-            f"Unsupported quantity unit for product code {product_code}: "
-            f"{source_unit!r}"
-        )
+        ) from error
     return f"{quantity}{QUANTITY_DESTINATION}"
 
 
@@ -439,7 +392,7 @@ def read_quantities(order_file: str) -> dict[str, str]:
             if isinstance(quantity_value, float) and quantity_value.is_integer():
                 raw_quantity = str(int(quantity_value))
             else:
-                raw_quantity = "".join(str(quantity_value).split())
+                raw_quantity = str(quantity_value).strip()
             if not raw_quantity:
                 continue
             quantity = normalize_quantity(raw_quantity, code)
@@ -478,24 +431,16 @@ def read_msg_order_data(order_file: str) -> tuple[list[str], dict[str, str]]:
     ]
     order_lines = [line for _, line in products]
     quantities: dict[str, str] = {}
-    unit_pattern = "|".join(
-        re.escape(unit) for unit in sorted(QUANTITY_UNITS, key=len, reverse=True)
-    )
-    quantity_pattern = re.compile(
-        rf"^\s*(\d+(?:[.,]\d+)?)\s*({unit_pattern})\b",
-        re.IGNORECASE,
-    )
-
     for product_index, (line_index, line) in enumerate(products):
         code = extract_code_from_order_line(line)
         if code is None:
             continue
         end_index = products[product_index + 1][0] if product_index + 1 < len(products) else len(body_lines)
         for following_line in body_lines[line_index + 1:end_index]:
-            match = quantity_pattern.match(following_line)
+            match = QUANTITY_SOURCE.match(following_line)
             if match:
                 quantity = normalize_quantity(
-                    f"{match.group(1)}{match.group(2)}",
+                    match.group(0),
                     code,
                 )
                 previous_quantity = quantities.get(code)
@@ -1096,7 +1041,6 @@ def download_file_by_code(
 
 if __name__ == "__main__":
     import io
-    import sys
 
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):

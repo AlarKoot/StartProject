@@ -1,6 +1,8 @@
 from email.message import EmailMessage
 from io import BytesIO
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 import zlib
@@ -10,7 +12,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from start_project import get_pdf_for_eskaro, get_pdf_from_msg
-from start_project.get_pdf_hash import CRC32Computer, check_saved_files
+from start_project.files.get_pdf_hash import CRC32Computer, check_saved_files
 from start_project.start_project import load_settings
 
 
@@ -83,6 +85,35 @@ class FuzzyMatchTests(unittest.TestCase):
 
 
 class NetworkPathTests(unittest.TestCase):
+    def test_download_provider_legacy_entry_points(self) -> None:
+        package_root = Path(get_pdf_from_msg.__file__).resolve().parent
+        for provider in ("dropbox", "google_drive", "one_drive", "we_transfer"):
+            module = f"get_pdf_from_{provider}"
+            for command in (
+                [sys.executable, "-m", f"start_project.{module}", "--help"],
+                [sys.executable, str(package_root / f"{module}.py"), "--help"],
+            ):
+                with self.subTest(command=command):
+                    result = subprocess.run(
+                        command, capture_output=True, text=True, check=False
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("--output-dir", result.stdout)
+
+    def test_download_providers_run_from_reorganized_package(self) -> None:
+        links = [
+            "https://wetransfer.com/downloads/abc/def/ghi",
+            "https://drive.google.com/file/d/example/view",
+            "https://www.dropbox.com/s/example/artwork.pdf",
+            "https://1drv.ms/u/s!example",
+        ]
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            result, files = get_pdf_from_msg.download_links(
+                links, Path(temporary_directory), [".pdf"], dry_run=True
+            )
+            self.assertEqual(result, 0)
+            self.assertEqual(files, [])
+
     def test_renamed_settings_control_link_types_and_archive_extraction(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -506,7 +537,7 @@ class ArchiveMatchingTests(unittest.TestCase):
             crc = CRC32Computer().compute_file(saved)
             (archive / f"source {crc}.ai").write_bytes(b"archive")
 
-            with patch("start_project.get_pdf_hash.shutil.copy2", side_effect=OSError("copy failed")):
+            with patch("start_project.files.get_pdf_hash.shutil.copy2", side_effect=OSError("copy failed")):
                 with self.assertRaisesRegex(OSError, "copy failed"):
                     check_saved_files([saved], output, archive)
             self.assertEqual(saved.read_bytes(), b"artwork")

@@ -40,6 +40,16 @@ Choose **Skip this file** (or press Enter in the command line) to leave an
 informational PDF without a quantity; it is still included in the CRC check.
 Extra quantity rows are ignored once all PDFs have been processed.
 
+`quantity_source` in `settings.json` is a Python regular expression matching a
+number and its unit. It must contain a named `(?P<quantity>...)` group for the
+number; matching is case-insensitive. Include the `quantity_destination` unit
+among its alternatives. Quantities must be positive integers. The supplied
+pattern accepts numbers with
+optional space or comma thousands separators (for example, `1 000 pcs` or
+`1,000 tk`); groups after a separator must contain three digits. Fractional
+quantities are not supported. JSON requires backslashes in the pattern to be
+escaped as `\\`. Use scoped flags such as `(?i:...)`, not `(?i...)`.
+
 ## Run the GUI
 
 From the project directory in PowerShell:
@@ -99,6 +109,16 @@ newly saved files are removed after the copies succeed.
 
 ## Layout
 
-- `src/start_project/` contains the installable Python package and its runtime
-  settings.
+- `src/start_project/` contains the application entry points and runtime settings.
+- `src/start_project/messages/` contains message and Outlook descriptor handling.
+- `src/start_project/files/` contains archive and file-processing utilities.
+- `src/start_project/downloads/` contains shared-file download providers.
+- `gui.py` handles Qt drag-and-drop; `messages/outlook_drop.py` decodes Outlook
+  file descriptors without requiring Qt.
+- The original downloader and hash script paths remain as compatibility
+  entry points.
 - `start_project.bat` is a Windows drag-and-drop launcher.
+
+The `outlook_drop` settings contain the binary descriptor layout used by
+Outlook and its accepted message suffixes. The layout values must match the
+Windows format; the application supports `.msg` and `.eml` messages.
