@@ -21,7 +21,7 @@ from email.message import Message as EmailMessage
 from email.parser import BytesParser
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Callable, cast
+from typing import Any, Callable, Literal, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import Request, urlopen
 from zipfile import BadZipFile, ZipFile
@@ -32,6 +32,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 from .archive_utils import ARCHIVE_SUFFIXES, extract_archives
 from .attachments import extract_message_attachments
+from .get_pdf_hash import check_saved_files, read_existing_files_path
 from .start_project import (
     is_downloadable_file,
     load_settings,
@@ -81,6 +82,9 @@ class QuantityPatterns:
     suffix: re.Pattern[str]
     filename_suffix: re.Pattern[str]
     destination: str
+
+
+OrderSelection = int | Literal["skip"] | None
 
 
 def is_eskaro_message(subject: str) -> bool:
@@ -402,10 +406,7 @@ def choose_order_for_pdf(
     unmatched: dict[int, tuple[OrderLine, str]],
     prompt: Callable[[str], str] = input,
     patterns: QuantityPatterns | None = None,
-) -> int | None:
-    if not unmatched:
-        return None
-
+) -> OrderSelection:
     if patterns is None:
         patterns = load_quantity_patterns(QUANTITY_SETTINGS_FILE)
     possible_matches = possible_order_matches(pdf, unmatched, patterns)
@@ -423,31 +424,39 @@ def choose_order_for_pdf(
     while True:
         try:
             answer = prompt(
-                "Enter the number matching this PDF, or press Enter to skip: "
+                "Enter the matching number, or press Enter or S to skip this file: "
             ).strip()
         except EOFError:
             return None
-        if not answer:
-            return None
+        if not answer or answer.casefold() in {"s", "skip"}:
+            return "skip"
         if answer.isdecimal() and 1 <= int(answer) <= len(row_ids):
             return row_ids[int(answer) - 1]
-        print(f"Enter a number from 1 to {len(row_ids)}, or press Enter to skip.")
+        if row_ids:
+            print(f"Enter a number from 1 to {len(row_ids)}, or press Enter or S to skip.")
+        else:
+            print("No order rows remain; press Enter or S to skip this file.")
 
 
 def locate_message(path: Path) -> Path:
     if path.is_file():
-        if path.suffix.lower() != ".msg":
-            raise ValueError(f"Expected a .msg file or a folder: {path}")
+        if path.suffix.lower() not in {".msg", ".eml"}:
+            raise ValueError(f"Expected a .msg or .eml file or a folder: {path}")
         return path
     if not path.is_dir():
         raise FileNotFoundError(f"Path does not exist: {path}")
 
     messages = sorted(
-        (child for child in path.iterdir() if child.is_file() and child.suffix.lower() == ".msg"),
+        (
+            child for child in path.iterdir()
+            if child.is_file() and child.suffix.lower() in {".msg", ".eml"}
+        ),
         key=lambda child: child.name.casefold(),
     )
     if len(messages) != 1:
-        raise ValueError(f"Expected exactly one .msg file in '{path}', found {len(messages)}.")
+        raise ValueError(
+            f"Expected exactly one .msg or .eml file in '{path}', found {len(messages)}."
+        )
     return messages[0]
 
 
@@ -535,7 +544,7 @@ def external_download_links_from_body(
 ) -> list[str]:
     if download_file_types is None:
         settings = load_settings()
-        download_file_types = cast(list[str], settings["download_file_types"])
+        download_file_types = cast(list[str], settings["save_attachment_types"])
     links: list[str] = []
     seen: set[str] = set()
     for match in URL_PATTERN.finditer(body):
@@ -629,7 +638,7 @@ def download_external_file(
 ) -> tuple[list[Path], list[Path]]:
     if download_file_types is None:
         settings = load_settings()
-        download_file_types = cast(list[str], settings["download_file_types"])
+        download_file_types = cast(list[str], settings["save_attachment_types"])
     parsed = urlsplit(link)
     hostname = (parsed.hostname or "").casefold()
     if dry_run:
@@ -845,6 +854,7 @@ def process_eml_message(
     dry_run: bool,
     output_dir: Path,
     settings: dict[str, object],
+    saved_files: list[Path],
 ) -> int:
     try:
         with message_path.open("rb") as source:
@@ -869,8 +879,9 @@ def process_eml_message(
         attachments: list[Path] = []
     else:
         attachments = extract_message_attachments(message_path, output_dir)
+        saved_files.extend(attachments)
 
-    download_file_types = cast(list[str], settings["download_file_types"])
+    download_file_types = cast(list[str], settings["save_attachment_types"])
     external_links = external_download_links_from_body(body, download_file_types)
     return_code, external_files = download_links(
         external_links,
@@ -878,6 +889,8 @@ def process_eml_message(
         download_file_types,
         dry_run,
     )
+    if not dry_run:
+        saved_files.extend(external_files)
     if return_code != 0:
         return return_code
 
@@ -891,8 +904,10 @@ def process_eml_message(
                 download_file_types,
             )
         )
+    if not dry_run:
+        saved_files.extend(network_files)
 
-    if cast(bool, settings["extract_archives"]):
+    if cast(bool, settings["extract_saved_archives"]):
         archive_paths = [
             path
             for path in (*attachments, *external_files, *network_files)
@@ -902,7 +917,9 @@ def process_eml_message(
             for archive_path in archive_paths:
                 print(f"Would extract archive: {archive_path.name}")
         else:
-            extract_archives(archive_paths, output_dir, download_file_types)
+            saved_files.extend(
+                extract_archives(archive_paths, output_dir, download_file_types)
+            )
 
     if not attachments and not external_files and not network_files and not external_links:
         print("No attachments or downloadable links found.")
@@ -996,15 +1013,38 @@ def process(
     message_path: Path,
     dry_run: bool,
     output_dir: Path | None = None,
+    *,
+    order_selector: Callable[
+        [Path, dict[int, tuple[OrderLine, str]], QuantityPatterns], OrderSelection
+    ] | None = None,
 ) -> int:
     settings = load_settings()
     output_dir = message_data_output_directory(message_path, settings, output_dir)
-    download_file_types = cast(list[str], settings["download_file_types"])
-    should_extract_archives = cast(bool, settings["extract_archives"])
+    saved_files: list[Path] = []
+    result = _process_message(
+        message_path, dry_run, output_dir, settings, saved_files, order_selector
+    )
+    if not dry_run and saved_files:
+        check_saved_files(saved_files, output_dir, read_existing_files_path())
+    return result
+
+
+def _process_message(
+    message_path: Path,
+    dry_run: bool,
+    output_dir: Path,
+    settings: dict[str, object],
+    saved_files: list[Path],
+    order_selector: Callable[
+        [Path, dict[int, tuple[OrderLine, str]], QuantityPatterns], OrderSelection
+    ] | None,
+) -> int:
+    download_file_types = cast(list[str], settings["save_attachment_types"])
+    should_extract_archives = cast(bool, settings["extract_saved_archives"])
     if message_path.suffix.casefold() == ".eml":
         if not dry_run:
             output_dir.mkdir(parents=True, exist_ok=True)
-        return process_eml_message(message_path, dry_run, output_dir, settings)
+        return process_eml_message(message_path, dry_run, output_dir, settings, saved_files)
     if message_path.suffix.casefold() != ".msg":
         raise ValueError(f"Expected an Outlook .msg or .eml file: {message_path}")
     if not dry_run:
@@ -1020,6 +1060,9 @@ def process(
     finally:
         message.close()
 
+    if not dry_run:
+        saved_files.extend(attachments)
+
     if is_eskaro_message(subject):
         if dry_run:
             print(
@@ -1033,16 +1076,33 @@ def process(
             raise FileNotFoundError(f"Eskaro downloader script not found: {downloader}")
         print(f"Eskaro client detected in message subject: {subject}")
         print("Reading product codes and quantities from the message body for FTP download.")
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(downloader),
-                "--output-dir",
-                str(output_dir),
-                str(message_path),
-            ],
-            check=False,
-        )
+        with tempfile.TemporaryDirectory(prefix="start-project-downloads-") as directory:
+            manifest_path = Path(directory) / "downloaded.json"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(downloader),
+                    "--output-dir",
+                    str(output_dir),
+                    "--output-manifest",
+                    str(manifest_path),
+                    str(message_path),
+                ],
+                check=False,
+            )
+            if manifest_path.exists():
+                manifest: object = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if not isinstance(manifest, list) or not all(
+                    isinstance(path, str) for path in manifest
+                ):
+                    raise ValueError("Invalid Eskaro downloaded-files manifest.")
+                for path in cast(list[str], manifest):
+                    downloaded_path = Path(path)
+                    if not downloaded_path.resolve().is_relative_to(output_dir.resolve()):
+                        raise ValueError(f"Downloaded file is outside the output folder: {path}")
+                    saved_files.append(downloaded_path)
+            elif result.returncode == 0:
+                raise ValueError("Eskaro downloader did not produce a downloaded-files manifest.")
         return result.returncode
 
     patterns = load_quantity_patterns(QUANTITY_SETTINGS_FILE)
@@ -1063,6 +1123,8 @@ def process(
         download_file_types,
         dry_run,
     )
+    if not dry_run:
+        saved_files.extend(external_files)
     if return_code != 0:
         return return_code
 
@@ -1076,6 +1138,8 @@ def process(
                 download_file_types,
             )
         )
+    if not dry_run:
+        saved_files.extend(network_files)
     extracted_files: list[Path] = []
     if should_extract_archives:
         archive_paths = [
@@ -1092,6 +1156,7 @@ def process(
                 download_file_types,
             )
             external_files.extend(extracted_files)
+            saved_files.extend(extracted_files)
 
     all_files = list(
         dict.fromkeys(
@@ -1170,6 +1235,7 @@ def process(
     quantities: defaultdict[Path, int] = defaultdict(int)
     workbook_quantities: defaultdict[Path, list[int]] = defaultdict(list)
     blocked_pdfs: set[Path] = set()
+    skipped_pdfs: set[Path] = set()
     errors: list[str] = []
     unmatched = {
         row_id: (order, name)
@@ -1193,7 +1259,15 @@ def process(
     for pdf in pdfs:
         if pdf in quantities or pdf in workbook_quantities:
             continue
-        row_id = choose_order_for_pdf(pdf, unmatched, patterns=patterns)
+        row_id = (
+            order_selector(pdf, unmatched, patterns)
+            if order_selector is not None
+            else choose_order_for_pdf(pdf, unmatched, patterns=patterns)
+        )
+        if row_id == "skip":
+            skipped_pdfs.add(pdf)
+            print(f"Skipped quantity processing for: {pdf.name}")
+            continue
         if row_id is None:
             errors.append(f"No order row was selected for PDF '{pdf.name}'.")
             continue
@@ -1223,7 +1297,36 @@ def process(
                 f"{patterns.destination}."
             )
 
-    unmatched_rows = list(unmatched.values())
+    renamed = 0
+    processed_pdfs: set[Path] = set(skipped_pdfs)
+    for pdf, quantity in sorted(quantities.items(), key=lambda item: item[0].name.casefold()):
+        if pdf in blocked_pdfs:
+            continue
+        stem = base_pdf_stem(pdf, patterns)
+        destination = pdf.with_name(
+            f"{stem}-{quantity}{patterns.destination}{pdf.suffix}"
+        )
+        if destination == pdf:
+            print(f"Already named: {pdf.name}")
+            processed_pdfs.add(pdf)
+            continue
+        if destination.exists():
+            errors.append(f"Cannot rename '{pdf.name}': destination already exists: '{destination.name}'.")
+            continue
+        if dry_run:
+            print(f"Would rename: {pdf.name} -> {destination.name}")
+        else:
+            try:
+                pdf.rename(destination)
+            except OSError as error:
+                errors.append(f"Could not rename '{pdf.name}': {error}")
+                continue
+            saved_files[:] = [destination if path == pdf else path for path in saved_files]
+            print(f"Renamed: {pdf.name} -> {destination.name}")
+        renamed += 1
+        processed_pdfs.add(pdf)
+
+    unmatched_rows = list(unmatched.values()) if len(processed_pdfs) < len(pdfs) else []
     for order, name in unmatched_rows:
         errors.append(f"Line {order.line_number}: {name!r}: no matching PDF selected.")
 
@@ -1244,31 +1347,6 @@ def process(
             report_path.write_text(report_text, encoding="utf-8")
             print(f"Wrote unmatched-order report: {report_path.name}")
 
-    renamed = 0
-    for pdf, quantity in sorted(quantities.items(), key=lambda item: item[0].name.casefold()):
-        if pdf in blocked_pdfs:
-            continue
-        stem = base_pdf_stem(pdf, patterns)
-        destination = pdf.with_name(
-            f"{stem}-{quantity}{patterns.destination}{pdf.suffix}"
-        )
-        if destination == pdf:
-            print(f"Already named: {pdf.name}")
-            continue
-        if destination.exists():
-            errors.append(f"Cannot rename '{pdf.name}': destination already exists: '{destination.name}'.")
-            continue
-        if dry_run:
-            print(f"Would rename: {pdf.name} -> {destination.name}")
-        else:
-            try:
-                pdf.rename(destination)
-            except OSError as error:
-                errors.append(f"Could not rename '{pdf.name}': {error}")
-                continue
-            print(f"Renamed: {pdf.name} -> {destination.name}")
-        renamed += 1
-
     for error in errors:
         print(f"Warning: {error}", file=sys.stderr)
     action = "would be renamed" if dry_run else "renamed"
@@ -1284,14 +1362,14 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(
         description=(
-            "Save attachments from one Outlook .msg file and add quantities from "
+            "Save attachments from one Outlook .msg or .eml file and add quantities from "
             "its message body to matching PDF filenames."
         )
     )
     parser.add_argument(
         "path",
         type=Path,
-        help="an Outlook .msg file or a folder containing exactly one .msg file",
+        help="an Outlook .msg or .eml file, or a folder containing exactly one message",
     )
     parser.add_argument(
         "--dry-run",
