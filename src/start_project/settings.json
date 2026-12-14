@@ -79,19 +79,14 @@
     "pcs",
     "шт"
   ],
-  "save_message_path": "__\\__original files",
+  "save_message_path": "__\\__ original files",
   "save_attachments_path": "__",
   "download_file_types": [
     ".pdf",
     ".ai",
     ".eps",
     ".svg",
-    ".png",
     ".zip",
-    ".7zip",
-    ".jpg",
-    ".jpeg",
-    ".tif",
-    ".tiff"
+    ".7zip"
   ]
 }
