@@ -1,0 +1,211 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from openpyxl import Workbook
+
+from start_project import get_pdf_for_eskaro, get_pdf_from_msg
+from start_project.quantity import load_quantity_settings, parse_integer_quantity
+
+
+def test_message_quantities_with_grouping_and_unit_variants() -> None:
+    patterns = get_pdf_from_msg.load_quantity_patterns(
+        get_pdf_from_msg.QUANTITY_SETTINGS_FILE
+    )
+    body = "\n".join(
+        [
+            "1,000 PCS Artwork",
+            "Other artwork: 20 000 kMPL",
+            "2 x 250 tki Labels",
+            "25 шт Cyrillic",
+            "40 pc Singular",
+            "1,000,000 kpl Million",
+            "Invalid decimal: 1,5 tk",
+            "Invalid decimal: 1.5 tk",
+            "Invalid grouping: 1,23 tk",
+        ]
+    )
+
+    orders = get_pdf_from_msg.parse_order_lines(body, patterns)
+    assert [(order.quantity, order.names[0]) for order in orders] == [
+        (1000, "Artwork"),
+        (20000, "Other artwork"),
+        (250, "Labels"),
+        (25, "Cyrillic"),
+        (40, "Singular"),
+        (1000000, "Million"),
+    ]
+    assert get_pdf_from_msg.base_pdf_stem(Path("artwork-1,000 PCS.pdf"), patterns) == "artwork"
+    assert get_pdf_from_msg.base_pdf_stem(Path("artwork_2x500tk.pdf"), patterns) == "artwork"
+    assert get_pdf_from_msg.base_pdf_stem(Path("artwork-1,5tk.pdf"), patterns) == "artwork-1,5tk"
+
+
+def test_custom_quantity_regex_is_used(tmp_path: Path) -> None:
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "quantity_destination": "tk",
+                "quantity_source": r"(?P<quantity>\d+)\s*(?:boxes|tk)\b",
+            }
+        ),
+        encoding="utf-8",
+    )
+    patterns = get_pdf_from_msg.load_quantity_patterns(settings_path)
+    orders = get_pdf_from_msg.parse_order_lines("50 BOXES Artwork", patterns)
+    assert [(order.quantity, order.names[0]) for order in orders] == [(50, "Artwork")]
+    assert get_pdf_from_msg.parse_order_lines("50 pcs Artwork", patterns) == []
+    _, source = load_quantity_settings(settings_path)
+    with patch.object(get_pdf_for_eskaro, "QUANTITY_SOURCE", source):
+        assert get_pdf_for_eskaro.normalize_quantity("50 BOXES", "12345") == "50tk"
+        with pytest.raises(ValueError, match="quantity"):
+            get_pdf_for_eskaro.normalize_quantity("50 pcs", "12345")
+
+
+@pytest.mark.parametrize("source", ["(", r"\d+\s*pcs", r"(?i)(?P<quantity>\d+)tk", []])
+def test_invalid_quantity_regex_is_reported(tmp_path: Path, source: object) -> None:
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps({"quantity_destination": "tk", "quantity_source": source}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="quantity_source"):
+        get_pdf_from_msg.load_quantity_patterns(settings_path)
+
+
+def test_missing_numeric_capture_is_reported(tmp_path: Path) -> None:
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "quantity_destination": "tk",
+                "quantity_source": r"(?P<quantity>\d+)?\s*tk\b",
+            }
+        ),
+        encoding="utf-8",
+    )
+    patterns = get_pdf_from_msg.load_quantity_patterns(settings_path)
+    with pytest.raises(ValueError, match="quantity"):
+        get_pdf_from_msg.parse_order_lines("tk artwork", patterns)
+
+
+@pytest.mark.parametrize("value", ["0", "00", "0,000", "0 000", "-10", "1.5"])
+def test_non_positive_and_fractional_quantities_are_rejected(value: str) -> None:
+    with pytest.raises(ValueError, match="quantity"):
+        parse_integer_quantity(value)
+    with pytest.raises(ValueError, match="quantity"):
+        get_pdf_for_eskaro.normalize_quantity(value, "12345")
+
+
+def test_zero_quantity_in_message_is_rejected() -> None:
+    patterns = get_pdf_from_msg.load_quantity_patterns(
+        get_pdf_from_msg.QUANTITY_SETTINGS_FILE
+    )
+    with pytest.raises(ValueError, match="quantity"):
+        get_pdf_from_msg.parse_order_lines("0 tk artwork", patterns)
+
+
+def test_positive_quantity_with_leading_zeros() -> None:
+    assert parse_integer_quantity("0001") == 1
+    assert parse_integer_quantity("٠٠٠١") == 1
+
+
+def test_hyphen_before_quantity_remains_a_separator() -> None:
+    patterns = get_pdf_from_msg.load_quantity_patterns(
+        get_pdf_from_msg.QUANTITY_SETTINGS_FILE
+    )
+    orders = get_pdf_from_msg.parse_order_lines("artwork -100 tk", patterns)
+    assert [(order.quantity, order.names[0]) for order in orders] == [(100, "artwork")]
+
+
+def test_eskaro_reads_grouped_quantities_and_rejects_fractions(tmp_path: Path) -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["Product ID", "Quantity"])
+    sheet.append(["12345", "1,000 pcs"])
+    sheet.append(["23456", "20 000"])
+    workbook_path = tmp_path / "order.xlsx"
+    workbook.save(workbook_path)
+    workbook.close()
+    assert get_pdf_for_eskaro.read_quantities(str(workbook_path)) == {
+        "12345": "1000tk",
+        "23456": "20000tk",
+    }
+
+    message = SimpleNamespace(
+        body="12345 Artwork\n1 000 ШТ\n23456 Other\n500 PC\n34567 Third\n1,5 tk",
+        close=lambda: None,
+    )
+    with patch("extract_msg.Message", return_value=message):
+        _, quantities = get_pdf_for_eskaro.read_msg_order_data("order.msg")
+    assert quantities == {"12345": "1000tk", "23456": "500tk"}
+
+    for value in ("1,5", "1.5", "1,23tk"):
+        with pytest.raises(ValueError, match="quantity"):
+            get_pdf_for_eskaro.normalize_quantity(value, "12345")
+
+    for invalid in (0, -1, 1.5):
+        workbook = Workbook()
+        sheet = workbook.active
+        assert sheet is not None
+        sheet.append(["Product ID", "Quantity"])
+        sheet.append(["12345", invalid])
+        workbook.save(workbook_path)
+        workbook.close()
+        with pytest.raises(ValueError, match="quantity"):
+            get_pdf_for_eskaro.read_quantities(str(workbook_path))
+
+    message.body = "12345 Artwork\n0 tk"
+    with patch("extract_msg.Message", return_value=message):
+        with pytest.raises(ValueError, match="quantity"):
+            get_pdf_for_eskaro.read_msg_order_data("order.msg")
+
+
+@pytest.mark.parametrize("quantity", [0, -1, 1.5])
+def test_message_workbook_rejects_non_positive_or_fractional_quantities(
+    tmp_path: Path, quantity: float
+) -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["Item", "Product Description", "Quantity"])
+    sheet.append(["12345", "Artwork", quantity])
+    workbook_path = tmp_path / "order.xlsx"
+    workbook.save(workbook_path)
+    workbook.close()
+    with pytest.raises(ValueError, match="quantity"):
+        get_pdf_from_msg.parse_workbook_order_lines(workbook_path)
+
+
+def test_grouped_message_quantity_is_used_in_filename(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    message = SimpleNamespace(
+        subject="Order", body="1,000 pcs artwork", close=lambda: None
+    )
+
+    def save_attachments(
+        message: object, directory: Path, dry_run: bool
+    ) -> tuple[list[Path], dict[Path, bytes]]:
+        path = directory / "artwork.pdf"
+        path.write_bytes(b"pdf content")
+        return [path], {}
+
+    with (
+        patch.object(
+            get_pdf_from_msg,
+            "load_settings",
+            return_value={
+                "save_attachment_types": [".pdf"],
+                "extract_saved_archives": False,
+            },
+        ),
+        patch.object(get_pdf_from_msg.extract_msg, "Message", return_value=message),
+        patch.object(get_pdf_from_msg, "save_attachments", side_effect=save_attachments),
+        patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=tmp_path),
+        patch.object(get_pdf_from_msg, "check_saved_files"),
+    ):
+        assert get_pdf_from_msg.process(tmp_path / "order.msg", False, output) == 0
+    assert (output / "artwork-1000tk.pdf").is_file()

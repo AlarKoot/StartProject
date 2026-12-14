@@ -13,14 +13,13 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QByteArray, QEventLoop, QMimeData, QTimer
 from PySide6.QtWidgets import QApplication, QWidget
 
-from start_project.gui import App, MessageDropArea, ProjectCreationWorker
-from start_project.get_pdf_from_msg import OrderLine, load_quantity_patterns, QUANTITY_SETTINGS_FILE
-from start_project.outlook_drop import (
-    FILE_DESCRIPTOR_A_SIZE,
-    FILE_DESCRIPTOR_NAME_OFFSET,
-    FILE_DESCRIPTOR_W_SIZE,
+from start_project.gui import (
+    App,
+    MessageDropArea,
+    ProjectCreationWorker,
     virtual_message_from_mime_data,
 )
+from start_project.get_pdf_from_msg import OrderLine, load_quantity_patterns, QUANTITY_SETTINGS_FILE
 
 
 @pytest.fixture(scope="module")
@@ -53,7 +52,7 @@ def virtual_message_mime_data(
     unicode_name: bool = True,
     item_count: int = 1,
 ) -> QMimeData:
-    descriptor_size = FILE_DESCRIPTOR_W_SIZE if unicode_name else FILE_DESCRIPTOR_A_SIZE
+    descriptor_size = 72 + (520 if unicode_name else 260)
     descriptor = bytearray(4 + descriptor_size * item_count)
     struct.pack_into("<I", descriptor, 0, item_count)
     if item_count:
@@ -62,7 +61,7 @@ def virtual_message_mime_data(
         else:
             encoding = "mbcs" if os.name == "nt" else "cp1252"
         encoded_name = filename.encode(encoding)
-        name_start = 4 + FILE_DESCRIPTOR_NAME_OFFSET
+        name_start = 4 + 72
         descriptor[name_start:name_start + len(encoded_name)] = encoded_name
 
     mime_data = QMimeData()

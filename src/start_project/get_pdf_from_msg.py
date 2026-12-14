@@ -30,9 +30,10 @@ import extract_msg
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
-from .archive_utils import ARCHIVE_SUFFIXES, extract_archives
-from .attachments import extract_message_attachments
-from .get_pdf_hash import check_saved_files, read_existing_files_path
+from .files.archive_utils import ARCHIVE_SUFFIXES, extract_archives
+from .files.get_pdf_hash import check_saved_files, read_existing_files_path
+from .messages.attachments import extract_message_attachments
+from .quantity import load_quantity_settings, parse_integer_quantity
 from .start_project import (
     is_downloadable_file,
     load_settings,
@@ -92,54 +93,19 @@ def is_eskaro_message(subject: str) -> bool:
 
 
 def load_quantity_patterns(settings_path: Path) -> QuantityPatterns:
-    try:
-        settings = json.loads(settings_path.read_text(encoding="utf-8"))
-    except OSError as error:
-        raise ValueError(f"Could not read quantity settings '{settings_path}': {error}") from error
-    except json.JSONDecodeError as error:
-        raise ValueError(f"Invalid JSON in quantity settings '{settings_path}': {error}") from error
-
-    if not isinstance(settings, dict):
-        raise ValueError(f"'{settings_path}' must contain a JSON settings object.")
-
-    quantity_settings = cast(dict[str, object], settings)
-    destination: object = quantity_settings.get("quantity_destination")
-    sources: object = quantity_settings.get("quantity_source")
-    if not isinstance(destination, str) or not destination or not destination.isalnum():
-        raise ValueError(
-            f"'{settings_path}' must contain an alphanumeric 'quantity_destination'."
-        )
-    if not isinstance(sources, list) or not sources:
-        raise ValueError(
-            f"'{settings_path}' must contain a non-empty 'quantity_source' list."
-        )
-
-    units: list[str] = [destination]
-    for unit in cast(list[object], sources):
-        if not isinstance(unit, str) or not unit or not unit.isalnum():
-            raise ValueError(
-                f"Every quantity unit in '{settings_path}' must be a non-empty "
-                "alphanumeric string."
-            )
-        units.append(unit)
-    if len({unit.casefold() for unit in units}) != len(units):
-        raise ValueError(f"Quantity units in '{settings_path}' must be unique.")
-
-    unit_pattern = "(?:" + "|".join(
-        re.escape(unit) for unit in sorted(units, key=len, reverse=True)
-    ) + ")"
-    quantity_pattern = rf"(?:\d+\s*[x×]\s*)?(\d+)"
+    destination, source = load_quantity_settings(settings_path)
+    quantity_pattern = rf"(?:\d+\s*[x×]\s*)?(?:{source.pattern})"
     return QuantityPatterns(
         prefix=re.compile(
-            rf"^\s*{quantity_pattern}\s*{unit_pattern}\b\s*(.*?)\s*$",
+            rf"^\s*{quantity_pattern}\s*(?P<description>.*?)\s*$",
             re.IGNORECASE,
         ),
         suffix=re.compile(
-            rf"^\s*(.*?)\s*[-:–]?\s*{quantity_pattern}\s*{unit_pattern}\b\s*[.!]?\s*$",
+            rf"^\s*(?P<description>.*?)\s*[-:–]?\s*{quantity_pattern}\s*[.!]?\s*$",
             re.IGNORECASE,
         ),
         filename_suffix=re.compile(
-            rf"[-_](?:\d+\s*[x×]\s*)?\d+(?:[.,]\d+)?\s*{unit_pattern}\b$",
+            rf"[-_]{quantity_pattern}$",
             re.IGNORECASE,
         ),
         destination=destination,
@@ -187,11 +153,11 @@ def parse_order_lines(body: str, patterns: QuantityPatterns) -> list[OrderLine]:
             patterns.suffix.fullmatch(text) if prefix_match is None else None
         )
         if prefix_match is not None:
-            quantity = int(prefix_match.group(1))
-            description = prefix_match.group(2).strip()
+            quantity = parse_integer_quantity(prefix_match.group("quantity"))
+            description = prefix_match.group("description").strip()
         elif suffix_match is not None:
-            description = suffix_match.group(1).strip(" \t-:–")
-            quantity = int(suffix_match.group(2))
+            description = suffix_match.group("description").strip(" \t-:–")
+            quantity = parse_integer_quantity(suffix_match.group("quantity"))
         else:
             continue
 
@@ -802,7 +768,7 @@ def download_links(
         if not provider_links:
             continue
         special_links.update(provider_links)
-        downloader = Path(__file__).resolve().with_name(downloader_name)
+        downloader = Path(__file__).resolve().parent / "downloads" / downloader_name
         print(
             f"Routing {len(provider_links)} {provider_name} link(s) to "
             f"{downloader.name}.",

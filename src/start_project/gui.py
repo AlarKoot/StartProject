@@ -4,6 +4,7 @@ from __future__ import annotations
 
 <<<<<<< HEAD
 import json
+import re
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -59,7 +60,7 @@ from .get_pdf_from_msg import (
     possible_order_matches,
     process as process_msg,
 )
-from .outlook_drop import has_virtual_message, virtual_message_from_mime_data
+from .messages.outlook_drop import descriptor_filename
 from .start_project import (
     DEFAULT_DOWNLOAD_FILE_TYPES,
     SETTINGS_FILE,
@@ -73,6 +74,130 @@ from .start_project import (
 =======
 from .start_project import create_project
 >>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
+
+
+WINDOWS_MIME_PREFIX = "application/x-qt-windows-mime"
+FILE_DESCRIPTOR_FORMATS = ("FileGroupDescriptorW", "FileGroupDescriptor")
+VIRTUAL_FILE_GROUP_FORMATS = {name.casefold() for name in FILE_DESCRIPTOR_FORMATS}
+FILE_CONTENTS_FORMAT = "FileContents"
+_FORMAT_PARAMETER = re.compile(r"^([^=]+)=(.*)$")
+
+
+def _windows_format(format_name: str) -> tuple[str, int | None] | None:
+    parts = format_name.split(";")
+    if not parts or parts[0].casefold() != WINDOWS_MIME_PREFIX:
+        return None
+
+    parameters: dict[str, str] = {}
+    for part in parts[1:]:
+        match = _FORMAT_PARAMETER.match(part.strip())
+        if match is not None:
+            parameters[match.group(1).strip().casefold()] = (
+                match.group(2).strip().strip('"')
+            )
+
+    native_name = parameters.get("value")
+    if native_name is None:
+        return None
+    index_value = parameters.get("index")
+    if index_value is None:
+        return native_name, None
+    try:
+        return native_name, int(index_value)
+    except ValueError:
+        return None
+
+
+def has_virtual_message(mime_data: QMimeData) -> bool:
+    return any(
+        parsed[0].casefold() in VIRTUAL_FILE_GROUP_FORMATS
+        for format_name in mime_data.formats()
+        if (parsed := _windows_format(format_name)) is not None
+    )
+
+
+def virtual_message_from_mime_data(mime_data: QMimeData) -> tuple[str, bytes]:
+    formats = mime_data.formats()
+    parsed_formats = [
+        (format_name, _windows_format(format_name))
+        for format_name in formats
+    ]
+
+    descriptor = next(
+        (
+            (format_name, native_name)
+            for format_name, parsed in parsed_formats
+            if parsed is not None
+            for native_name, _ in (parsed,)
+            if native_name.casefold() == "filegroupdescriptorw"
+        ),
+        None,
+    )
+    unicode_name = descriptor is not None
+    if descriptor is None:
+        descriptor = next(
+            (
+                (format_name, native_name)
+                for format_name, parsed in parsed_formats
+                if parsed is not None
+                for native_name, _ in (parsed,)
+                if native_name.casefold() == "filegroupdescriptor"
+            ),
+            None,
+        )
+    if descriptor is None:
+        raise ValueError(
+            "Outlook did not provide a message file. Save it as .msg or .eml, "
+            "then drop the saved file."
+        )
+
+    filename = descriptor_filename(
+        bytes(mime_data.data(descriptor[0]).data()),
+        unicode_name=unicode_name,
+    )
+    content_formats = [
+        (format_name, index)
+        for format_name, parsed in parsed_formats
+        if parsed is not None
+        for native_name, index in (parsed,)
+        if native_name.casefold() == FILE_CONTENTS_FORMAT.casefold()
+    ]
+    if not content_formats:
+        raise ValueError("Outlook did not provide the message contents.")
+
+    advertised_indexes = {
+        index for _, index in content_formats if index is not None
+    }
+    has_unindexed_contents = any(
+        index is None for _, index in content_formats
+    )
+    if has_unindexed_contents and 0 not in advertised_indexes:
+        content_formats.append(
+            (
+                f'{WINDOWS_MIME_PREFIX};value="{FILE_CONTENTS_FORMAT}";index=0',
+                0,
+            )
+        )
+
+    content_formats.sort(
+        key=lambda item: (
+            0 if item[1] == 0 else 1 if item[1] is None else item[1] + 2
+        )
+    )
+    for format_name, _ in content_formats:
+        content = bytes(mime_data.data(format_name).data())
+        if content:
+            return filename, content
+
+    available_indexes = ", ".join(
+        str(index) for index in sorted(advertised_indexes)
+    )
+    if not available_indexes:
+        available_indexes = "unindexed"
+    raise ValueError(
+        "Outlook advertised message contents but returned no data "
+        f"(FileContents indexes: {available_indexes})."
+    )
 
 
 class MessageDropArea(QLabel):
