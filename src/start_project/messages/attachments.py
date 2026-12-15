@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from email import policy
+from email.message import EmailMessage
 from email.parser import BytesParser
 from pathlib import Path
 
@@ -11,6 +13,42 @@ import extract_msg
 
 
 _INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _referenced_in_html(content_id: str, html: bytes) -> bool:
+    content_id = content_id.strip("<>")
+    if not content_id:
+        return False
+    pattern = rb"cid:" + re.escape(content_id.encode("utf-8")) + rb"(?=[\"'\s>]|$)"
+    return re.search(pattern, html, re.IGNORECASE) is not None
+
+
+def is_inline_msg_attachment(message: object, attachment: object) -> bool:
+    if getattr(attachment, "hidden", False):
+        return True
+    content_id = getattr(attachment, "cid", None)
+    if not isinstance(content_id, str) or not content_id:
+        return False
+    html = getattr(message, "htmlBody", None)
+    return isinstance(html, bytes) and _referenced_in_html(content_id, html)
+
+
+def iter_eml_attachments(message: EmailMessage) -> Iterator[EmailMessage]:
+    html = b"\n".join(
+        payload
+        for part in message.walk()
+        if part.get_content_type() == "text/html"
+        and part.get_content_disposition() != "attachment"
+        and isinstance((payload := part.get_payload(decode=True)), bytes)
+    )
+    for attachment in message.iter_attachments():
+        disposition = attachment.get_content_disposition()
+        content_id = attachment.get("Content-ID", "")
+        if disposition == "inline" or (
+            disposition != "attachment" and _referenced_in_html(content_id, html)
+        ):
+            continue
+        yield attachment
 
 
 def _safe_filename(filename: str | None, index: int) -> str:
@@ -40,6 +78,8 @@ def _extract_msg_attachments(message_path: Path, directory: Path) -> list[Path]:
     saved: list[Path] = []
     try:
         for index, attachment in enumerate(message.attachments, start=1):
+            if is_inline_msg_attachment(message, attachment):
+                continue
             get_filename = getattr(attachment, "getFilename", None)
             filename = get_filename() if callable(get_filename) else None
             filename = filename or getattr(attachment, "longFilename", None)
@@ -72,7 +112,7 @@ def _extract_eml_attachments(message_path: Path, directory: Path) -> list[Path]:
         raise ValueError(f"Could not read email message '{message_path}': {error}") from error
 
     saved: list[Path] = []
-    for index, attachment in enumerate(message.iter_attachments(), start=1):
+    for index, attachment in enumerate(iter_eml_attachments(message), start=1):
         filename = _safe_filename(attachment.get_filename(), index)
         payload = attachment.get_payload(decode=True)
         if payload is None:
