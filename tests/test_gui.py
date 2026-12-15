@@ -6,7 +6,11 @@ from unittest.mock import patch
 =======
 import os
 from pathlib import Path
+<<<<<<< HEAD
 >>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
+=======
+>>>>>>> f61f20ad5416bc35f948e902b00a10a645c6f359
+>>>>>>> 2f40518f22ab9c1f1b55abcafe032efdebd2e1e5
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -47,7 +51,11 @@ def ftp_settings_data() -> dict[str, object]:
     }
 =======
 from start_project.gui import App, MessageDropArea
+<<<<<<< HEAD
 >>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
+=======
+>>>>>>> f61f20ad5416bc35f948e902b00a10a645c6f359
+>>>>>>> 2f40518f22ab9c1f1b55abcafe032efdebd2e1e5
 
 
 @pytest.fixture(scope="module")
@@ -332,4 +340,8 @@ def test_worker_processes_attachments_in_configured_folder(
         )
     ]
 =======
+<<<<<<< HEAD
 >>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
+=======
+>>>>>>> f61f20ad5416bc35f948e902b00a10a645c6f359
+>>>>>>> 2f40518f22ab9c1f1b55abcafe032efdebd2e1e5
