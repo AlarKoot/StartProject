@@ -276,6 +276,109 @@ def test_total_is_not_counted_with_product_quantity() -> None:
     assert [(order.quantity, order.names[0]) for order in orders] == [(2000, "Artwork")]
 
 
+def test_standalone_quantities_and_total_are_offered_for_manual_selection(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "output"
+    message = SimpleNamespace(
+        subject="Order",
+        body=(
+            "Pachki po 200 tk\n\n"
+            "1) 45070500582\n\n230x150mm\n\n800 tk\n\n"
+            "2) 45070500877\n\n269x116mm\n\n1100 tk\n\n"
+            "Kokku - 1900tk"
+        ),
+        close=lambda: None,
+    )
+    prompts: list[tuple[str, list[tuple[int, str]]]] = []
+
+    def save_attachments(
+        message: object, directory: Path, dry_run: bool
+    ) -> tuple[list[Path], dict[Path, bytes]]:
+        paths = [directory / "45070500582.pdf", directory / "45070500877.pdf"]
+        for path in paths:
+            path.write_bytes(b"pdf content")
+        return paths, {}
+
+    def select(
+        pdf: Path,
+        unmatched: dict[int, tuple[get_pdf_from_msg.OrderLine, str]],
+        patterns: get_pdf_from_msg.QuantityPatterns,
+    ) -> get_pdf_from_msg.OrderSelection:
+        prompts.append(
+            (pdf.name, [(order.quantity, name) for order, name in unmatched.values()])
+        )
+        wanted = 800 if pdf.name == "45070500582.pdf" else 1100
+        return next(key for key, (order, _) in unmatched.items() if order.quantity == wanted)
+
+    with (
+        patch.object(
+            get_pdf_from_msg,
+            "load_settings",
+            return_value={
+                "save_attachment_types": [".pdf"],
+                "extract_saved_archives": False,
+            },
+        ),
+        patch.object(get_pdf_from_msg.extract_msg, "Message", return_value=message),
+        patch.object(get_pdf_from_msg, "save_attachments", side_effect=save_attachments),
+        patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=tmp_path),
+        patch.object(get_pdf_from_msg, "check_saved_files"),
+    ):
+        assert get_pdf_from_msg.process(
+            tmp_path / "order.msg", False, output, order_selector=select
+        ) == 0
+
+    assert [name for name, _ in prompts] == ["45070500582.pdf", "45070500877.pdf"]
+    assert [quantity for quantity, _ in prompts[0][1]] == [200, 800, 1100, 1900]
+    assert [quantity for quantity, _ in prompts[1][1]] == [200, 1100, 1900]
+    assert (output / "45070500582-800tk.pdf").is_file()
+    assert (output / "45070500877-1100tk.pdf").is_file()
+
+
+def test_standalone_quantity_is_never_automatically_assigned(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    message = SimpleNamespace(subject="Order", body="800 tk", close=lambda: None)
+    selections: list[int] = []
+
+    def save_attachments(
+        message: object, directory: Path, dry_run: bool
+    ) -> tuple[list[Path], dict[Path, bytes]]:
+        path = directory / "message line 1.pdf"
+        path.write_bytes(b"pdf content")
+        return [path], {}
+
+    def select(
+        pdf: Path,
+        unmatched: dict[int, tuple[get_pdf_from_msg.OrderLine, str]],
+        patterns: get_pdf_from_msg.QuantityPatterns,
+    ) -> get_pdf_from_msg.OrderSelection:
+        row_id = next(iter(unmatched))
+        selections.append(unmatched[row_id][0].quantity)
+        return "skip"
+
+    with (
+        patch.object(
+            get_pdf_from_msg,
+            "load_settings",
+            return_value={
+                "save_attachment_types": [".pdf"],
+                "extract_saved_archives": False,
+            },
+        ),
+        patch.object(get_pdf_from_msg.extract_msg, "Message", return_value=message),
+        patch.object(get_pdf_from_msg, "save_attachments", side_effect=save_attachments),
+        patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=tmp_path),
+        patch.object(get_pdf_from_msg, "check_saved_files"),
+    ):
+        assert get_pdf_from_msg.process(
+            tmp_path / "order.msg", False, output, order_selector=select
+        ) == 0
+
+    assert selections == [800]
+    assert (output / "message line 1.pdf").is_file()
+
+
 def test_workbook_quantities_take_precedence_over_message_total(tmp_path: Path) -> None:
     output = tmp_path / "output"
     message = SimpleNamespace(

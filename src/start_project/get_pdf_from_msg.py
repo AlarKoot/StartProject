@@ -32,7 +32,11 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 from .files.archive_utils import ARCHIVE_SUFFIXES, extract_archives
 from .files.get_pdf_hash import check_saved_files, read_existing_files_path
-from .messages.attachments import extract_message_attachments
+from .messages.attachments import (
+    extract_message_attachments,
+    is_inline_msg_attachment,
+    iter_eml_attachments,
+)
 from .quantity import load_quantity_settings, parse_integer_quantity
 from .start_project import (
     is_downloadable_file,
@@ -75,6 +79,7 @@ class OrderLine:
     names: tuple[str, ...]
     line_number: int
     item_code: str | None = None
+    manual_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -163,10 +168,14 @@ def parse_order_lines(
         else:
             continue
 
-        if not include_totals and re.match(
-            r"^(?:kokku|sum|total)\b", description, re.IGNORECASE
-        ):
+        is_total = bool(
+            re.match(r"^(?:kokku|sum|total)\b", description, re.IGNORECASE)
+        )
+        if not include_totals and is_total:
             continue
+        manual_only = not description or is_total
+        if not description:
+            description = f"message line {line_number}"
         overlay_match = OVERLAY_PATTERN.fullmatch(description)
         names = (
             (overlay_match.group(1).strip(), f"OVERLAY {overlay_match.group(2).strip()}")
@@ -174,7 +183,7 @@ def parse_order_lines(
             else (description,)
         )
         if quantity > 0 and all(names):
-            orders.append(OrderLine(quantity, names, line_number))
+            orders.append(OrderLine(quantity, names, line_number, manual_only=manual_only))
     return orders
 
 
@@ -473,6 +482,8 @@ def save_attachments(
     workbook_data: dict[Path, bytes] = {}
     reserved: set[Path] = set()
     for index, attachment in enumerate(message.attachments, start=1):
+        if is_inline_msg_attachment(message, attachment):
+            continue
         filename = attachment_filename(attachment, index)
         suffix = Path(filename).suffix.casefold()
         destination = available_path(
@@ -843,7 +854,7 @@ def process_eml_message(
     body = "\n".join(body_parts)
 
     if dry_run:
-        for index, attachment in enumerate(message.iter_attachments(), start=1):
+        for index, attachment in enumerate(iter_eml_attachments(message), start=1):
             filename = attachment.get_filename() or f"attachment-{index}"
             print(f"Would save email attachment: {filename}")
         attachments: list[Path] = []
@@ -1182,13 +1193,15 @@ def _process_message(
         )
         return 0
 
-    orders = parse_order_lines(body, patterns)
-    if not orders:
+    orders = parse_order_lines(body, patterns, include_totals=True)
+    if not any(not order.manual_only for order in orders):
         workbooks = [
             attachment
             for attachment in attachments
             if attachment.suffix.casefold() in {".xlsx", ".xlsm"}
         ]
+        if workbooks:
+            orders = []
         for workbook_path in workbooks:
             orders.extend(
                 parse_workbook_order_lines(
@@ -1196,9 +1209,6 @@ def _process_message(
                     workbook_path.name,
                 )
             )
-    totals_only = not orders
-    if totals_only:
-        orders = parse_order_lines(body, patterns, include_totals=True)
     if not pdfs:
         print(f"No PDF files found for {message_path}.", file=sys.stderr)
         return 1
@@ -1219,7 +1229,9 @@ def _process_message(
             (order, name) for order in orders for name in order.names
         )
     }
-    for row_id, (order, name) in ([] if totals_only else list(unmatched.items())):
+    for row_id, (order, name) in list(unmatched.items()):
+        if order.manual_only:
+            continue
         pdf = find_pdf(name, pdfs, patterns, order.item_code)
         if pdf is not None:
             if order.item_code is None:

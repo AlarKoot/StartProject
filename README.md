@@ -39,8 +39,9 @@ The GUI prompts for an order row when a PDF cannot be matched automatically.
 Choose **Skip this file** (or press Enter in the command line) to leave an
 informational PDF without a quantity; it is still included in the CRC check.
 Extra quantity rows are ignored once all PDFs have been processed.
-If the message only contains a total quantity (such as `Kokku - 2000tki`),
-the application offers it for manual selection rather than assigning it automatically.
+Standalone quantities and totals (such as `Kokku - 2000tki`) are offered for
+manual selection rather than assigned automatically. Standalone quantities
+show their message line number.
 
 `quantity_source` in `settings.json` is a Python regular expression matching a
 number and its unit. It must contain a named `(?P<quantity>...)` group for the
@@ -77,6 +78,8 @@ saved to the configured attachments folder by default; uncheck the extraction
 option in the GUI to skip this. Direct Outlook dragging depends on the client
 providing a virtual message file; if it does not, save the message as `.msg` or
 `.eml` and drop that file instead.
+Hidden and inline message-body images, such as signature logos, are not saved;
+ordinary image attachments are retained.
 
 Use the GUI's **Settings** tab to set `save_message_path` and
 `save_attachments_path`, along with `template_folder` and `working_folder`.
