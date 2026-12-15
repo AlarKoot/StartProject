@@ -39,6 +39,8 @@ The GUI prompts for an order row when a PDF cannot be matched automatically.
 Choose **Skip this file** (or press Enter in the command line) to leave an
 informational PDF without a quantity; it is still included in the CRC check.
 Extra quantity rows are ignored once all PDFs have been processed.
+If the message only contains a total quantity (such as `Kokku - 2000tki`),
+the application offers it for manual selection rather than assigning it automatically.
 
 `quantity_source` in `settings.json` is a Python regular expression matching a
 number and its unit. It must contain a named `(?P<quantity>...)` group for the
@@ -99,7 +101,9 @@ The existing files folder is stored under `archive_folder`.
 After saving attachments and downloads, the application computes their CRC32
 and searches archive filenames recursively. Matching archived files are copied
 into an `ExistingFiles` folder under the attachments folder; the corresponding
-newly saved files are removed after the copies succeed.
+newly saved files are removed after the copies succeed. Files without a match
+are kept with their CRC32 added to the filename, and the GUI displays the
+results.
 
 ## Test
 

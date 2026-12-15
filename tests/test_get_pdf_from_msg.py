@@ -1,5 +1,5 @@
 from email.message import EmailMessage
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import subprocess
 import sys
@@ -296,7 +296,80 @@ class NetworkPathTests(unittest.TestCase):
 
 
 class ArchiveMatchingTests(unittest.TestCase):
-    def test_skipped_file_is_not_renamed_or_prompted_again(self) -> None:
+    def test_unmatched_files_are_renamed_with_crc_without_overwriting(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            output = root / "output"
+            archive = root / "archive"
+            output.mkdir()
+            archive.mkdir()
+            saved = output / "artwork.pdf"
+            saved.write_bytes(b"artwork")
+            crc = f"{zlib.crc32(b'artwork'):08X}"
+            collision = output / f"artwork {crc}.pdf"
+            collision.write_bytes(b"pre-existing")
+            already_named = output / f"already {crc}.pdf"
+            already_named.write_bytes(b"artwork")
+
+            check_saved_files([saved, already_named], output, archive)
+
+            self.assertFalse(saved.exists())
+            self.assertEqual((output / f"artwork {crc} (2).pdf").read_bytes(), b"artwork")
+            self.assertEqual(collision.read_bytes(), b"pre-existing")
+            self.assertEqual(already_named.read_bytes(), b"artwork")
+
+    def test_non_eskaro_attachment_without_archive_match_receives_crc(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            output = root / "output"
+            archive = root / "archive"
+            archive.mkdir()
+            message = SimpleNamespace(subject="Order", body="", close=lambda: None)
+            settings: dict[str, object] = {
+                "save_attachment_types": [".pdf"],
+                "extract_saved_archives": False,
+            }
+
+            def save_attachments(
+                message: object, directory: Path, dry_run: bool
+            ) -> tuple[list[Path], dict[Path, bytes]]:
+                path = directory / "artwork.pdf"
+                path.write_bytes(b"artwork")
+                return [path], {}
+
+            with (
+                patch.object(get_pdf_from_msg, "load_settings", return_value=settings),
+                patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=archive),
+                patch.object(get_pdf_from_msg.extract_msg, "Message", return_value=message),
+                patch.object(get_pdf_from_msg, "save_attachments", side_effect=save_attachments),
+            ):
+                self.assertEqual(get_pdf_from_msg.process(root / "order.msg", False, output), 0)
+
+            crc = f"{zlib.crc32(b'artwork'):08X}"
+            self.assertEqual((output / f"artwork {crc}.pdf").read_bytes(), b"artwork")
+
+    def test_no_saved_files_reports_that_crc_was_not_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            message_path = root / "order.eml"
+            message = EmailMessage()
+            message.set_content("No attachments")
+            message_path.write_bytes(message.as_bytes())
+            settings: dict[str, object] = {
+                "save_attachment_types": [".pdf"],
+                "extract_saved_archives": False,
+            }
+            output = StringIO()
+            with (
+                patch.object(get_pdf_from_msg, "load_settings", return_value=settings),
+                patch.object(get_pdf_from_msg, "read_existing_files_path") as archive,
+                patch("sys.stdout", output),
+            ):
+                self.assertEqual(get_pdf_from_msg.process(message_path, False, root / "output"), 0)
+            archive.assert_not_called()
+            self.assertIn("CRC32: no saved files to check.", output.getvalue())
+
+    def test_skipped_file_has_no_quantity_and_is_not_prompted_again(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             output = root / "output"
@@ -341,8 +414,10 @@ class ArchiveMatchingTests(unittest.TestCase):
 
             self.assertEqual(result, 0)
             self.assertEqual(prompted, ["a-info.pdf", "z-design.pdf"])
-            self.assertTrue((output / "a-info.pdf").is_file())
-            self.assertTrue((output / "z-design-100tk.pdf").is_file())
+            info_crc = f"{zlib.crc32(b'a-info.pdf'):08X}"
+            design_crc = f"{zlib.crc32(b'z-design.pdf'):08X}"
+            self.assertTrue((output / f"a-info {info_crc}.pdf").is_file())
+            self.assertTrue((output / f"z-design-100tk {design_crc}.pdf").is_file())
             self.assertFalse((root / "order_error.txt").exists())
             self.assertEqual(len(crc.call_args.args[0]), 2)
 
@@ -400,7 +475,8 @@ class ArchiveMatchingTests(unittest.TestCase):
                 self.assertEqual(get_pdf_from_msg.process(message_path, False, output), 0)
 
             self.assertEqual(existing.read_bytes(), b"attachment")
-            self.assertTrue((output / "design.zip").exists())
+            archive_crc = f"{zlib.crc32(archive_contents.getvalue()):08X}"
+            self.assertTrue((output / f"design {archive_crc}.zip").exists())
             for name in ("attachment.png", "remote.png", "image.png"):
                 self.assertFalse((output / name).exists())
             copied = list((output / "ExistingFiles").iterdir())
@@ -521,8 +597,9 @@ class ArchiveMatchingTests(unittest.TestCase):
                 )
 
             self.assertEqual(result, 1)
-            self.assertTrue((output / "artwork-a-100tk.pdf").exists())
-            self.assertTrue((output / "artwork-b.pdf").exists())
+            crc = f"{zlib.crc32(b'pdf content'):08X}"
+            self.assertTrue((output / f"artwork-a-100tk {crc}.pdf").exists())
+            self.assertTrue((output / f"artwork-b {crc}.pdf").exists())
             self.assertIn("second", (root / "order_error.txt").read_text(encoding="utf-8"))
 
     def test_failed_archive_copy_does_not_remove_saved_file(self) -> None:

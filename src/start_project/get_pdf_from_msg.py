@@ -145,7 +145,9 @@ def base_pdf_stem(path: Path, patterns: QuantityPatterns) -> str:
     return patterns.filename_suffix.sub("", path.stem)
 
 
-def parse_order_lines(body: str, patterns: QuantityPatterns) -> list[OrderLine]:
+def parse_order_lines(
+    body: str, patterns: QuantityPatterns, *, include_totals: bool = False
+) -> list[OrderLine]:
     orders: list[OrderLine] = []
     for line_number, text in enumerate(body.splitlines(), start=1):
         prefix_match = patterns.prefix.fullmatch(text)
@@ -161,7 +163,9 @@ def parse_order_lines(body: str, patterns: QuantityPatterns) -> list[OrderLine]:
         else:
             continue
 
-        if re.match(r"^(?:kokku|sum|total)\b", description, re.IGNORECASE):
+        if not include_totals and re.match(
+            r"^(?:kokku|sum|total)\b", description, re.IGNORECASE
+        ):
             continue
         overlay_match = OVERLAY_PATTERN.fullmatch(description)
         names = (
@@ -990,8 +994,11 @@ def process(
     result = _process_message(
         message_path, dry_run, output_dir, settings, saved_files, order_selector
     )
-    if not dry_run and saved_files:
-        check_saved_files(saved_files, output_dir, read_existing_files_path())
+    if not dry_run:
+        if saved_files:
+            check_saved_files(saved_files, output_dir, read_existing_files_path())
+        else:
+            print("CRC32: no saved files to check.")
     return result
 
 
@@ -1189,6 +1196,9 @@ def _process_message(
                     workbook_path.name,
                 )
             )
+    totals_only = not orders
+    if totals_only:
+        orders = parse_order_lines(body, patterns, include_totals=True)
     if not pdfs:
         print(f"No PDF files found for {message_path}.", file=sys.stderr)
         return 1
@@ -1209,7 +1219,7 @@ def _process_message(
             (order, name) for order in orders for name in order.names
         )
     }
-    for row_id, (order, name) in list(unmatched.items()):
+    for row_id, (order, name) in ([] if totals_only else list(unmatched.items())):
         pdf = find_pdf(name, pdfs, patterns, order.item_code)
         if pdf is not None:
             if order.item_code is None:

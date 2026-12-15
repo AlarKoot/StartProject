@@ -209,3 +209,108 @@ def test_grouped_message_quantity_is_used_in_filename(tmp_path: Path) -> None:
     ):
         assert get_pdf_from_msg.process(tmp_path / "order.msg", False, output) == 0
     assert (output / "artwork-1000tk.pdf").is_file()
+
+
+@pytest.mark.parametrize("filename", ["artwork.pdf", "Kokku.pdf"])
+@pytest.mark.parametrize("skip", [False, True])
+def test_total_only_quantity_requires_selection(
+    tmp_path: Path, filename: str, skip: bool
+) -> None:
+    output = tmp_path / "output"
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    message = SimpleNamespace(
+        subject="Order", body="248x110mm\n\nKokku - 2000tki", close=lambda: None
+    )
+    selections: list[tuple[str, list[tuple[int, str]]]] = []
+
+    def save_attachments(
+        message: object, directory: Path, dry_run: bool
+    ) -> tuple[list[Path], dict[Path, bytes]]:
+        path = directory / filename
+        path.write_bytes(b"pdf content")
+        return [path], {}
+
+    def select(
+        pdf: Path,
+        unmatched: dict[int, tuple[get_pdf_from_msg.OrderLine, str]],
+        patterns: get_pdf_from_msg.QuantityPatterns,
+    ) -> get_pdf_from_msg.OrderSelection:
+        selections.append(
+            (pdf.name, [(order.quantity, name) for order, name in unmatched.values()])
+        )
+        return "skip" if skip else next(iter(unmatched))
+
+    with (
+        patch.object(
+            get_pdf_from_msg,
+            "load_settings",
+            return_value={
+                "save_attachment_types": [".pdf"],
+                "extract_saved_archives": False,
+            },
+        ),
+        patch.object(get_pdf_from_msg.extract_msg, "Message", return_value=message),
+        patch.object(get_pdf_from_msg, "save_attachments", side_effect=save_attachments),
+        patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=archive),
+    ):
+        assert get_pdf_from_msg.process(
+            tmp_path / "order.msg", False, output, order_selector=select
+        ) == 0
+
+    assert selections == [(filename, [(2000, "Kokku")])]
+    files = list(output.glob("*.pdf"))
+    assert len(files) == 1
+    quantity_suffix = "" if skip else "-2000tk"
+    assert files[0].name.startswith(f"{Path(filename).stem}{quantity_suffix} ")
+    assert files[0].read_bytes() == b"pdf content"
+
+
+def test_total_is_not_counted_with_product_quantity() -> None:
+    patterns = get_pdf_from_msg.load_quantity_patterns(
+        get_pdf_from_msg.QUANTITY_SETTINGS_FILE
+    )
+    orders = get_pdf_from_msg.parse_order_lines(
+        "2000 tki Artwork\nKokku - 2000tki", patterns
+    )
+    assert [(order.quantity, order.names[0]) for order in orders] == [(2000, "Artwork")]
+
+
+def test_workbook_quantities_take_precedence_over_message_total(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    message = SimpleNamespace(
+        subject="Order", body="Kokku - 2000tki", close=lambda: None
+    )
+
+    def save_attachments(
+        message: object, directory: Path, dry_run: bool
+    ) -> tuple[list[Path], dict[Path, bytes]]:
+        pdf = directory / "12345 artwork.pdf"
+        pdf.write_bytes(b"pdf content")
+        workbook = directory / "order.xlsx"
+        book = Workbook()
+        sheet = book.active
+        assert sheet is not None
+        sheet.append(["Item", "Product Description", "Quantity"])
+        sheet.append(["12345", "artwork", 500])
+        book.save(workbook)
+        book.close()
+        return [pdf, workbook], {}
+
+    with (
+        patch.object(
+            get_pdf_from_msg,
+            "load_settings",
+            return_value={
+                "save_attachment_types": [".pdf", ".xlsx"],
+                "extract_saved_archives": False,
+            },
+        ),
+        patch.object(get_pdf_from_msg.extract_msg, "Message", return_value=message),
+        patch.object(get_pdf_from_msg, "save_attachments", side_effect=save_attachments),
+        patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=tmp_path),
+        patch.object(get_pdf_from_msg, "check_saved_files"),
+    ):
+        assert get_pdf_from_msg.process(tmp_path / "order.msg", False, output) == 0
+
+    assert (output / "12345 artwork-500tk.pdf").is_file()

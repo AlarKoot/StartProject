@@ -131,7 +131,7 @@ def process_file(path: Path, crc_computer: CRC32Computer, buffer_kb: int, verbos
         print(f"Failed to process file '{path}': {e}")
         return None
 
-def copy_matching_archived_files(working_folder: Path, archived_folder: Path, processed_files: List[Dict[str, str]], verbose: bool = False):
+def copy_matching_archived_files(working_folder: Path, archived_folder: Path, processed_files: List[Dict[str, str]], verbose: bool = False) -> set[Path]:
     try:
         if not archived_folder.is_dir():
             raise NotADirectoryError(
@@ -152,7 +152,7 @@ def copy_matching_archived_files(working_folder: Path, archived_folder: Path, pr
     if not hash_to_files:
         if verbose:
             print("No processed files with CRC32 hashes to compare against archived files.")
-        return
+        return set()
 
     def raise_walk_error(error: OSError) -> None:
         raise error
@@ -171,6 +171,7 @@ def copy_matching_archived_files(working_folder: Path, archived_folder: Path, pr
                     archive_matches.setdefault(hashv, []).append(archive_path)
                     break
 
+    matched_files: set[Path] = set()
     for hashv, matches in archive_matches.items():
         quantity_match = re.search(
             r"(?<![A-Za-z0-9])\d+tk(?![A-Za-z0-9])",
@@ -194,8 +195,10 @@ def copy_matching_archived_files(working_folder: Path, archived_folder: Path, pr
         for wf in hash_to_files[hashv]:
             p = Path(wf)
             p.unlink()
+            matched_files.add(p)
             if verbose:
                 print(f"Deleted working file with matching CRC32: '{wf}'")
+    return matched_files
 
 
 def check_saved_files(
@@ -215,8 +218,33 @@ def check_saved_files(
     for path in dict.fromkeys(files):
         if not path.resolve().is_relative_to(output_path) or not path.is_file():
             raise ValueError(f"Saved file is not a file inside the output folder: {path}")
-        processed.append({"FullName": str(path), "Hash": crc.compute_file(path)})
-    copy_matching_archived_files(output_directory, archived_folder, processed, verbose=True)
+        hash_value = crc.compute_file(path)
+        processed.append({"FullName": str(path), "Hash": hash_value})
+        print(f"CRC32: {path.name} = {hash_value}")
+    matched_files = copy_matching_archived_files(
+        output_directory, archived_folder, processed, verbose=True
+    )
+    for item in processed:
+        path = Path(item["FullName"])
+        hash_value = item["Hash"]
+        if path in matched_files:
+            continue
+        if re.search(
+            rf"(?<![A-Z0-9]){re.escape(hash_value)}(?![A-Z0-9])",
+            path.name,
+            re.IGNORECASE,
+        ):
+            print(f"CRC32: no archive match; filename already contains {hash_value}")
+            continue
+        destination = path.with_name(f"{path.stem} {hash_value}{path.suffix}")
+        index = 2
+        while destination.exists() or destination.is_symlink():
+            destination = path.with_name(
+                f"{path.stem} {hash_value} ({index}){path.suffix}"
+            )
+            index += 1
+        path.rename(destination)
+        print(f"CRC32: no archive match; saved as {destination.name}")
 
 def main():
     parser = argparse.ArgumentParser(description="Append CRC32 hash to PDF filenames in a folder")
