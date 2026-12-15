@@ -52,6 +52,50 @@ QUANTITY_SETTINGS_FILE = Path(__file__).with_name("settings.json")
 NETWORK_PATH_PATTERN = re.compile(
     r"""(?<!\w)(\\\\[^\\/\r\n<>"']+(?:\\[^\\/\r\n<>"']+)+)"""
 )
+_SHELL_LINK_INTEROP = r"""
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+
+public static class UnicodeShellLink {
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellLinkW {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file, int maxPath, IntPtr findData, uint flags);
+        void GetIDList(out IntPtr idList);
+        void SetIDList(IntPtr idList);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder name, int maxName);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string name);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder directory, int maxPath);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string directory);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder arguments, int maxPath);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string arguments);
+        void GetHotkey(out short hotkey);
+        void SetHotkey(short hotkey);
+        void GetShowCmd(out int showCommand);
+        void SetShowCmd(int showCommand);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int maxPath, out int iconIndex);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int iconIndex);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved);
+        void Resolve(IntPtr window, uint flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+    }
+
+    public static void Create(string targetPath, string linkPath) {
+        object instance = Activator.CreateInstance(
+            Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
+        try {
+            IShellLinkW link = (IShellLinkW)instance;
+            link.SetPath(targetPath);
+            link.SetWorkingDirectory(targetPath);
+            ((IPersistFile)instance).Save(linkPath, true);
+        } finally {
+            Marshal.ReleaseComObject(instance);
+        }
+    }
+}
+"""
 URL_PATTERN = re.compile(r"""https?://[^\s<>"']+""", re.IGNORECASE)
 WETRANSFER_PATH_PATTERN = re.compile(
     r"^/downloads/([^/]+)/([^/]+)/([^/]+)/?$",
@@ -926,12 +970,11 @@ def create_network_shortcut(
         return "'" + value.replace("'", "''") + "'"
 
     command = (
-        "$ErrorActionPreference = 'Stop'; "
-        "$shell = New-Object -ComObject WScript.Shell; "
-        f"$shortcut = $shell.CreateShortcut({quote_powershell(str(shortcut))}); "
-        f"$shortcut.TargetPath = {quote_powershell(str(target))}; "
-        f"$shortcut.WorkingDirectory = {quote_powershell(str(target))}; "
-        "$shortcut.Save()"
+        "$ErrorActionPreference = 'Stop'\n"
+        f"$source = @'\n{_SHELL_LINK_INTEROP}\n'@\n"
+        "Add-Type -TypeDefinition $source\n"
+        "[UnicodeShellLink]::Create("
+        f"{quote_powershell(str(target))}, {quote_powershell(str(shortcut))})"
     )
     encoded_command = base64.b64encode(command.encode("utf-16le")).decode("ascii")
     result = subprocess.run(
@@ -998,12 +1041,20 @@ def process(
     order_selector: Callable[
         [Path, dict[int, tuple[OrderLine, str]], QuantityPatterns], OrderSelection
     ] | None = None,
+    quantity_text_path: Path | None = None,
 ) -> int:
     settings = load_settings()
     output_dir = message_data_output_directory(message_path, settings, output_dir)
+    quantity_text = None
+    if quantity_text_path is not None:
+        try:
+            quantity_text = quantity_text_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            raise ValueError(f"Could not read edited message '{quantity_text_path}': {error}") from error
     saved_files: list[Path] = []
     result = _process_message(
-        message_path, dry_run, output_dir, settings, saved_files, order_selector
+        message_path, dry_run, output_dir, settings, saved_files, order_selector,
+        quantity_text, quantity_text_path,
     )
     if not dry_run:
         if saved_files:
@@ -1022,6 +1073,8 @@ def _process_message(
     order_selector: Callable[
         [Path, dict[int, tuple[OrderLine, str]], QuantityPatterns], OrderSelection
     ] | None,
+    quantity_text: str | None,
+    quantity_text_path: Path | None,
 ) -> int:
     download_file_types = cast(list[str], settings["save_attachment_types"])
     should_extract_archives = cast(bool, settings["extract_saved_archives"])
@@ -1059,9 +1112,13 @@ def _process_message(
         if not downloader.is_file():
             raise FileNotFoundError(f"Eskaro downloader script not found: {downloader}")
         print(f"Eskaro client detected in message subject: {subject}")
-        print("Reading product codes and quantities from the message body for FTP download.")
+        print("Reading product codes and quantities for FTP download.")
         with tempfile.TemporaryDirectory(prefix="start-project-downloads-") as directory:
             manifest_path = Path(directory) / "downloaded.json"
+            quantity_arguments = (
+                ["--quantity-text", str(quantity_text_path)]
+                if quantity_text_path is not None else []
+            )
             result = subprocess.run(
                 [
                     sys.executable,
@@ -1070,6 +1127,7 @@ def _process_message(
                     str(output_dir),
                     "--output-manifest",
                     str(manifest_path),
+                    *quantity_arguments,
                     str(message_path),
                 ],
                 check=False,
@@ -1193,8 +1251,10 @@ def _process_message(
         )
         return 0
 
-    orders = parse_order_lines(body, patterns, include_totals=True)
-    if not any(not order.manual_only for order in orders):
+    orders = parse_order_lines(
+        body if quantity_text is None else quantity_text, patterns, include_totals=True
+    )
+    if quantity_text is None and not any(not order.manual_only for order in orders):
         workbooks = [
             attachment
             for attachment in attachments
@@ -1214,7 +1274,7 @@ def _process_message(
         return 1
     pdfs.sort(key=lambda attachment: attachment.name.casefold())
     if not orders:
-        print(f"No quantity lines found in {message_path}.")
+        print(f"No quantity lines found in {quantity_text_path or message_path}.")
         print(f"Saved {len(attachments)} supported attachment(s) without renaming PDFs.")
         return 0
 

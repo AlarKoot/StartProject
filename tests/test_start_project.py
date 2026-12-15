@@ -62,6 +62,77 @@ def test_create_project_saves_message_in_nested_save_path(
     assert not message.exists()
 
 
+def test_create_project_uses_edited_folder_name(tmp_path: Path) -> None:
+    template = tmp_path / "template"
+    template.mkdir()
+    message = tmp_path / "order.eml"
+    message.write_text("Subject: 1234567 - Sample\n\nOrder details", encoding="utf-8")
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({
+        "template_folder": str(template),
+        "working_folder": str(tmp_path / "projects"),
+        "save_message_path": "messages",
+    }), encoding="utf-8")
+    with (
+        patch.object(start_project, "set_folder_creation_time"),
+        patch.object(start_project, "pin_folder_to_quick_access"),
+    ):
+        project = start_project.create_project(
+            message, settings, reveal_after_creation=False,
+            folder_name="1234567 Custom name",
+        )
+    assert project == tmp_path / "projects" / "1234567 Custom name"
+    assert (project / "messages" / "order.eml").exists()
+    assert not (tmp_path / "projects" / "1234567 sample").exists()
+
+
+def test_edited_folder_name_does_not_replace_existing_project(tmp_path: Path) -> None:
+    template = tmp_path / "template"
+    template.mkdir()
+    existing = tmp_path / "projects" / "Existing"
+    existing.mkdir(parents=True)
+    marker = existing / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    message = tmp_path / "order.eml"
+    message.write_text("Subject: 1234567 - Sample\n\nOrder", encoding="utf-8")
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({
+        "template_folder": str(template),
+        "working_folder": str(tmp_path / "projects"),
+        "save_message_path": "messages",
+    }), encoding="utf-8")
+
+    with pytest.raises(FileExistsError, match="already exists"):
+        start_project.create_project(message, settings, folder_name="Existing")
+    assert message.exists()
+    assert marker.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", " ", ".", "..", r"..\outside", "C:outside", "bad/name",
+     "name.", "name ", "NUL", "con .txt", "COM\u00b9.txt", "a\x00b"],
+)
+def test_invalid_edited_folder_names_do_not_create_or_move_files(
+    tmp_path: Path, name: str,
+) -> None:
+    template = tmp_path / "template"
+    template.mkdir()
+    message = tmp_path / "order.eml"
+    message.write_text("Subject: 1234567 - Sample\n\nOrder details", encoding="utf-8")
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({
+        "template_folder": str(template),
+        "working_folder": str(tmp_path / "projects"),
+        "save_message_path": "messages",
+    }), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="valid Windows folder name"):
+        start_project.create_project(message, settings, folder_name=name)
+    assert message.exists()
+    assert not (tmp_path / "projects").exists()
+
+
 def test_create_project_opens_resolved_attachment_path_after_processing(
     tmp_path: Path,
 ) -> None:

@@ -360,6 +360,31 @@ def project_folder_name_from_subject(
     return f"{match.group(1)} {client_name}"
 
 
+def project_folder_name_from_settings(subject: str, settings: dict[str, object]) -> str:
+    return project_folder_name_from_subject(
+        subject,
+        cast(dict[str, str], settings["client_names"]),
+        cast(dict[str, dict[str, str]], settings["client_name_exceptions"]),
+        cast(list[str], settings["client_name_suffixes"]),
+    )
+
+
+def validate_project_folder_name(name: str) -> str:
+    if (
+        not name.strip()
+        or name in {".", ".."}
+        or name.endswith((" ", "."))
+        or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
+        or re.fullmatch(
+            r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3])",
+            name.partition(".")[0].rstrip(" "),
+            re.IGNORECASE,
+        )
+    ):
+        raise ValueError("Enter a valid Windows folder name without a path.")
+    return name
+
+
 def strip_client_name_suffixes(client_name: str, suffixes: list[str]) -> str:
     stripped_name = client_name.strip()
     ordered_suffixes = sorted(suffixes, key=len, reverse=True)
@@ -519,6 +544,7 @@ def create_project(
     launched_at: datetime | None = None,
     *,
     reveal_after_creation: bool = True,
+    folder_name: str | None = None,
 ) -> Path:
     if launched_at is None:
         launched_at = datetime.now(timezone.utc)
@@ -535,23 +561,15 @@ def create_project(
     save_message_path = relative_project_path(
         cast(str, settings["save_message_path"])
     )
-    client_names = cast(dict[str, str], settings["client_names"])
-    client_name_exceptions = cast(
-        dict[str, dict[str, str]],
-        settings["client_name_exceptions"],
-    )
-    client_name_suffixes = cast(list[str], settings["client_name_suffixes"])
     open_after_processing = cast(bool, settings["open_after_processing"])
     if not template.is_dir():
         raise FileNotFoundError(f"Project template folder does not exist: {template}")
 
     subject = read_message_subject(message_path)
     project_id = project_id_from_subject(subject)
-    project_folder_name = project_folder_name_from_subject(
-        subject,
-        client_names,
-        client_name_exceptions,
-        client_name_suffixes,
+    project_folder_name = (
+        project_folder_name_from_settings(subject, settings)
+        if folder_name is None else validate_project_folder_name(folder_name)
     )
     project_folder = destination_root / project_folder_name
     open_folder = open_after_processing_directory(project_folder, settings)

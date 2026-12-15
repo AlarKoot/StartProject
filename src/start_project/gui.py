@@ -7,13 +7,16 @@ import re
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
+from email import policy
+from email.parser import BytesParser
 from io import StringIO
 from pathlib import Path
 from threading import Event
 from typing import cast
 
+import extract_msg
 from PySide6.QtCore import QMimeData, QThread, Qt, Signal
-from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDragMoveEvent, QDropEvent
+from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDragMoveEvent, QDropEvent, QTextDocument
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -24,6 +27,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QPlainTextEdit,
     QPushButton,
     QTabWidget,
     QVBoxLayout,
@@ -52,8 +56,11 @@ from .start_project import (
     load_settings,
     normalize_download_file_types,
     open_after_processing_directory,
+    project_folder_name_from_settings,
+    read_message_subject,
     relative_project_path,
     reveal_project_folder,
+    validate_project_folder_name,
 )
 
 
@@ -62,6 +69,62 @@ FILE_DESCRIPTOR_FORMATS = ("FileGroupDescriptorW", "FileGroupDescriptor")
 VIRTUAL_FILE_GROUP_FORMATS = {name.casefold() for name in FILE_DESCRIPTOR_FORMATS}
 FILE_CONTENTS_FORMAT = "FileContents"
 _FORMAT_PARAMETER = re.compile(r"^([^=]+)=(.*)$")
+
+
+def read_message_body(message_path: Path) -> str:
+    try:
+        if message_path.suffix.casefold() == ".eml":
+            with message_path.open("rb") as source:
+                message = BytesParser(policy=policy.default).parse(source)
+            part = message.get_body(preferencelist=("plain", "html"))
+            if part is None:
+                return ""
+            content: object = part.get_content()  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            if not isinstance(content, str):
+                raise ValueError("The message body is not text.")
+            if part.get_content_type() == "text/plain":
+                return content
+            html = content
+        elif message_path.suffix.casefold() == ".msg":
+            outlook_message = extract_msg.Message(str(message_path))
+            try:
+                body = outlook_message.body
+                if body:
+                    return body
+                html_body = outlook_message.htmlBody
+                if not html_body:
+                    return ""
+                try:
+                    html = html_body.decode("utf-8")
+                except UnicodeDecodeError:
+                    html = html_body.decode(outlook_message.stringEncoding)
+            finally:
+                outlook_message.close()
+        else:
+            raise ValueError("Choose an Outlook .msg or .eml message.")
+        document = QTextDocument()
+        document.setHtml(html)
+        return document.toPlainText()
+    except (OSError, ValueError, LookupError, extract_msg.exceptions.ExMsgBaseException) as error:
+        raise ValueError(f"Could not read message body '{message_path.name}': {error}") from error
+
+
+def _normalize_preview_text(text: str) -> str:
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    return re.sub(r"\n{2,}", "\n", normalized)
+
+
+def save_edited_message(message_path: Path, text: str) -> Path:
+    number = 1
+    while True:
+        suffix = "" if number == 1 else f" ({number})"
+        destination = message_path.with_name(f"{message_path.stem}_edited{suffix}.txt")
+        try:
+            with destination.open("x", encoding="utf-8", newline="") as output:
+                output.write(text)
+            return destination
+        except FileExistsError:
+            number += 1
 
 
 def _windows_format(format_name: str) -> tuple[str, int | None] | None:
@@ -244,6 +307,7 @@ class MessageDropArea(QLabel):
 class ProjectCreationWorker(QThread):
     project_created = Signal(str)
     creation_failed = Signal(str)
+    message_save_failed = Signal(str)
     attachment_processing_finished = Signal(bool, str)
     order_selection_requested = Signal(str, list)
 
@@ -252,11 +316,15 @@ class ProjectCreationWorker(QThread):
         message_path: Path | None,
         message_payload: tuple[str, bytes] | None,
         extract_attachments: bool = False,
+        edited_message: str | None = None,
+        folder_name: str | None = None,
     ) -> None:
         super().__init__()
         self.message_path = message_path
         self.message_payload = message_payload
         self.extract_attachments = extract_attachments
+        self.edited_message = edited_message
+        self.folder_name = folder_name
         self._selection_ready = Event()
         self._selection_index: int | None = None
 
@@ -307,6 +375,7 @@ class ProjectCreationWorker(QThread):
                     project_folder = create_project(
                         message_path,
                         reveal_after_creation=False,
+                        folder_name=self.folder_name,
                     )
                     message_was_moved = not message_path.exists()
             elif self.message_path is not None:
@@ -314,6 +383,7 @@ class ProjectCreationWorker(QThread):
                 project_folder = create_project(
                     self.message_path,
                     reveal_after_creation=False,
+                    folder_name=self.folder_name,
                 )
                 message_was_moved = not self.message_path.exists()
             else:
@@ -321,9 +391,19 @@ class ProjectCreationWorker(QThread):
         except (OSError, ValueError) as error:
             self.creation_failed.emit(str(error))
         else:
+            saved_message = project_folder / save_message_path / filename
+            edited_message_path = None
+            if self.edited_message is not None:
+                try:
+                    edited_message_path = save_edited_message(saved_message, self.edited_message)
+                except OSError as error:
+                    self.message_save_failed.emit(
+                        f"Project created at {project_folder}, but the edited message "
+                        f"could not be saved: {error}. Copy your edits before closing."
+                    )
+                    return
             self.project_created.emit(str(project_folder))
             if self.extract_attachments:
-                saved_message = project_folder / save_message_path / filename
                 if not message_was_moved:
                     self.attachment_processing_finished.emit(
                         True,
@@ -341,6 +421,7 @@ class ProjectCreationWorker(QThread):
                                 dry_run=False,
                                 output_dir=output_directory,
                                 order_selector=self.select_order,
+                                quantity_text_path=edited_message_path,
                             )
                         if result != 0:
                             details = (
@@ -639,8 +720,8 @@ class App(QMainWindow):
         self.worker: ProjectCreationWorker | None = None
 
         self.setWindowTitle("Create Project")
-        self.resize(700, 420)
-        self.setMinimumSize(560, 360)
+        self.resize(900, 750)
+        self.setMinimumSize(560, 520)
         self.settings_tab = SettingsTab()
 
         body = QWidget()
@@ -672,6 +753,19 @@ class App(QMainWindow):
         self.selected_message = QLabel("No message selected")
         self.selected_message.setWordWrap(True)
         project_layout.addWidget(self.selected_message)
+
+        project_layout.addWidget(QLabel("Project folder name"))
+        self.folder_name_field = QLineEdit()
+        self.folder_name_field.setPlaceholderText("Project folder name")
+        self.folder_name_field.setEnabled(False)
+        project_layout.addWidget(self.folder_name_field)
+
+        project_layout.addWidget(QLabel("Message text (edit before creating the project)"))
+        self.message_editor = QPlainTextEdit()
+        self.message_editor.setPlaceholderText("The selected message text will appear here.")
+        self.message_editor.setEnabled(False)
+        self.message_editor.setMinimumHeight(240)
+        project_layout.addWidget(self.message_editor, 1)
 
         buttons = QHBoxLayout()
         self.choose_button = QPushButton("Choose message…")
@@ -708,11 +802,17 @@ class App(QMainWindow):
 
     def handle_message_payload_dropped(self, filename: str, content: bytes) -> None:
         self.clear_selection()
+        try:
+            with tempfile.TemporaryDirectory(prefix="start-project-preview-") as directory:
+                message_path = Path(directory) / Path(filename).name
+                message_path.write_bytes(content)
+                self.populate_message_preview(message_path)
+        except (OSError, ValueError) as error:
+            self.status.setText(str(error))
+            return
         self.message_payload = (filename, content)
         self.selected_message.setText(f"{filename} (from Outlook)")
         self.create_button.setEnabled(True)
-        self.status.setStyleSheet("")
-        self.status.setText("Ready to create project")
 
     def handle_drop_rejected(self, reason: str) -> None:
         self.clear_selection()
@@ -728,20 +828,48 @@ class App(QMainWindow):
             self.status.setText(f"Message file not found: {message_path}")
             return
 
+        try:
+            self.populate_message_preview(message_path)
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
         self.message_path = message_path
         self.selected_message.setText(str(message_path))
         self.create_button.setEnabled(True)
-        self.status.setStyleSheet("")
-        self.status.setText("Ready to create project")
+
+    def populate_message_preview(self, message_path: Path) -> None:
+        body = _normalize_preview_text(read_message_body(message_path))
+        self.message_editor.setPlainText(body)
+        self.message_editor.setEnabled(True)
+        self.folder_name_field.setEnabled(True)
+        try:
+            subject = read_message_subject(message_path)
+            folder_name = project_folder_name_from_settings(subject, load_settings())
+        except (OSError, ValueError) as error:
+            self.status.setText(f"Could not suggest a project folder name: {error}")
+        else:
+            self.folder_name_field.setText(folder_name)
+            self.status.setStyleSheet("")
+            self.status.setText("Ready to create project")
 
     def clear_selection(self) -> None:
         self.message_path = None
         self.message_payload = None
+        self.message_editor.clear()
+        self.message_editor.setEnabled(False)
+        self.folder_name_field.clear()
+        self.folder_name_field.setEnabled(False)
         self.selected_message.setText("No valid message selected")
         self.create_button.setEnabled(False)
 
     def create_selected_project(self) -> None:
         if self.message_path is None and self.message_payload is None:
+            return
+
+        try:
+            folder_name = validate_project_folder_name(self.folder_name_field.text())
+        except ValueError as error:
+            self.status.setText(str(error))
             return
 
         self.choose_button.setEnabled(False)
@@ -755,9 +883,12 @@ class App(QMainWindow):
             self.message_path,
             self.message_payload,
             self.extract_attachments_checkbox.isChecked(),
+            self.message_editor.toPlainText(),
+            folder_name,
         )
         self.worker.project_created.connect(self.project_created)
         self.worker.creation_failed.connect(self.creation_failed)
+        self.worker.message_save_failed.connect(self.message_save_failed)
         self.worker.order_selection_requested.connect(self.select_order)
         self.worker.attachment_processing_finished.connect(
             self.attachment_processing_finished
@@ -788,6 +919,10 @@ class App(QMainWindow):
     def creation_failed(self, error: str) -> None:
         self.status.setStyleSheet("color: #b42318;")
         self.status.setText(f"Could not create project: {error}")
+
+    def message_save_failed(self, error: str) -> None:
+        self.status.setStyleSheet("color: #b42318;")
+        self.status.setText(error)
 
     def attachment_processing_finished(self, success: bool, message: str) -> None:
         color = "#247a3c" if success else "#b42318"

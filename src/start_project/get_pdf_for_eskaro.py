@@ -225,8 +225,11 @@ def read_order_lines(
 
     extension = os.path.splitext(order_file)[1].lower()
     if extension == ".msg":
-        lines, _ = read_msg_order_data(order_file)
-        return lines
+        body = read_msg_body(order_file)
+        return [
+            line.strip() for line in body.splitlines()
+            if extract_code_from_order_line(line) is not None
+        ]
 
     if extension == ".xlsx":
         try:
@@ -408,7 +411,7 @@ def read_quantities(order_file: str) -> dict[str, str]:
         workbook.close()
 
 
-def read_msg_order_data(order_file: str) -> tuple[list[str], dict[str, str]]:
+def read_msg_body(order_file: str) -> str:
     try:
         import extract_msg
     except ImportError as e:
@@ -419,10 +422,16 @@ def read_msg_order_data(order_file: str) -> tuple[list[str], dict[str, str]]:
 
     message = extract_msg.Message(order_file)
     try:
-        body = message.body or ""
+        return message.body or ""
     finally:
         message.close()
 
+
+def read_msg_order_data(order_file: str) -> tuple[list[str], dict[str, str]]:
+    return parse_msg_order_data(read_msg_body(order_file))
+
+
+def parse_msg_order_data(body: str) -> tuple[list[str], dict[str, str]]:
     body_lines = [line.strip() for line in body.splitlines()]
     products = [
         (index, line)
@@ -762,7 +771,8 @@ def update_order_dimensions(
 
 
 def download_files_from_list(
-    order_file: str, output_dir: str = ".", output_manifest: str | None = None
+    order_file: str, output_dir: str = ".", output_manifest: str | None = None,
+    *, quantity_text_path: str | None = None,
 ) -> bool:
     """Download files listed in a text, Excel, or Outlook message order file."""
     try:
@@ -772,7 +782,12 @@ def download_files_from_list(
             os.path.basename(os.path.normpath(output_dir)),
         )
         lines = read_order_lines(order_file, include_order_details=True)
-        quantities = read_quantities(order_file)
+        if quantity_text_path is None:
+            quantities = read_quantities(order_file)
+        else:
+            _, quantities = parse_msg_order_data(
+                Path(quantity_text_path).read_text(encoding="utf-8")
+            )
 
         product_codes: list[tuple[str, str]] = []
         for line in lines:
@@ -1057,6 +1072,20 @@ if __name__ == "__main__":
     output_dir = "downloaded_files"
 
     if (
+        len(args) == 7
+        and args[0].lower() == "--output-dir"
+        and args[2].lower() == "--output-manifest"
+        and args[4].lower() == "--quantity-text"
+    ):
+        output_dir = args[1]
+        order_file = resolve_order_file(args[6])
+        raise SystemExit(
+            0 if download_files_from_list(
+                order_file, output_dir=output_dir, output_manifest=args[3],
+                quantity_text_path=args[5],
+            ) else 1
+        )
+    elif (
         len(args) == 5
         and args[0].lower() == "--output-dir"
         and args[2].lower() == "--output-manifest"

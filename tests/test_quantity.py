@@ -211,6 +211,93 @@ def test_grouped_message_quantity_is_used_in_filename(tmp_path: Path) -> None:
     assert (output / "artwork-1000tk.pdf").is_file()
 
 
+@pytest.mark.parametrize(
+    ("edited", "expected_filename"),
+    [("300 pcs artwork", "artwork-300tk.pdf"), ("", "artwork.pdf")],
+)
+def test_edited_message_is_only_quantity_source(
+    tmp_path: Path, edited: str, expected_filename: str,
+) -> None:
+    output = tmp_path / "output"
+    edited_path = tmp_path / "order_edited.txt"
+    edited_path.write_text(edited, encoding="utf-8")
+    original_body = "100 pcs artwork\nhttps://example.test/old.pdf"
+    message = SimpleNamespace(subject="Order", body=original_body, close=lambda: None)
+
+    def save_attachments(
+        message: object, directory: Path, dry_run: bool
+    ) -> tuple[list[Path], dict[Path, bytes]]:
+        pdf = directory / "artwork.pdf"
+        workbook = directory / "order.xlsx"
+        pdf.write_bytes(b"pdf")
+        workbook.write_bytes(b"workbook")
+        return [pdf, workbook], {}
+
+    with (
+        patch.object(get_pdf_from_msg, "load_settings", return_value={
+            "save_attachment_types": [".pdf"],
+            "extract_saved_archives": False,
+        }),
+        patch.object(get_pdf_from_msg.extract_msg, "Message", return_value=message),
+        patch.object(get_pdf_from_msg, "save_attachments", side_effect=save_attachments),
+        patch.object(get_pdf_from_msg, "download_links", return_value=(0, [])) as download,
+        patch.object(get_pdf_from_msg, "parse_workbook_order_lines") as workbook_parse,
+        patch.object(get_pdf_from_msg, "read_existing_files_path", return_value=tmp_path),
+        patch.object(get_pdf_from_msg, "check_saved_files"),
+    ):
+        assert get_pdf_from_msg.process(
+            tmp_path / "order.msg", False, output, quantity_text_path=edited_path,
+        ) == 0
+
+    assert (output / expected_filename).exists()
+    workbook_parse.assert_not_called()
+    assert "https://example.test/old.pdf" in download.call_args.args[0]
+
+
+def test_missing_edited_message_stops_processing(tmp_path: Path) -> None:
+    with (
+        patch.object(get_pdf_from_msg, "load_settings", return_value={}),
+        patch.object(get_pdf_from_msg, "message_data_output_directory", return_value=tmp_path),
+        patch.object(get_pdf_from_msg, "_process_message") as process,
+        pytest.raises(ValueError, match="Could not read edited message"),
+    ):
+        get_pdf_from_msg.process(
+            tmp_path / "order.msg", False, tmp_path,
+            quantity_text_path=tmp_path / "missing.txt",
+        )
+    process.assert_not_called()
+
+
+def test_eskaro_uses_edited_quantities_with_original_product_codes(tmp_path: Path) -> None:
+    order = tmp_path / "order.msg"
+    order.touch()
+    edited = tmp_path / "order_edited.txt"
+    edited.write_text("12345 Artwork\n300 tk\n", encoding="utf-8")
+    original = "12345 Artwork\n100 tk\n12345 Artwork\n200 tk\n23456 Other\n500 tk"
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    def download(
+        code: str, *, order_file: str, output_dir: str,
+        quantities: dict[str, str], order_line: str,
+    ) -> tuple[bool, None]:
+        calls.append((code, quantities.copy()))
+        return True, None
+
+    with (
+        patch.object(get_pdf_for_eskaro, "read_msg_body", return_value=original),
+        patch.object(get_pdf_for_eskaro, "download_file_by_code", side_effect=download),
+        patch.object(get_pdf_for_eskaro, "update_order_dimensions"),
+    ):
+        assert get_pdf_for_eskaro.download_files_from_list(
+            str(order), str(tmp_path / "output"), quantity_text_path=str(edited),
+        )
+    assert calls == [
+        ("12345", {"12345": "300tk"}),
+        ("12345", {"12345": "300tk"}),
+        ("23456", {"12345": "300tk"}),
+    ]
+
+
 @pytest.mark.parametrize("filename", ["artwork.pdf", "Kokku.pdf"])
 @pytest.mark.parametrize("skip", [False, True])
 def test_total_only_quantity_requires_selection(

@@ -73,7 +73,18 @@ or cloned elsewhere, update its target to that project's
 working directory to the project directory.
 
 Drop one `.msg` or `.eml` file, or drag one Outlook message into the window,
-then choose **Create project**. Message attachments and supported downloads are
+review or edit the suggested project folder name and message text, then choose
+**Create project**. The folder name must be a valid Windows folder name, not a
+path; the message subject must still start with a seven-digit project ID.
+The edited text is saved as UTF-8 beside the original message as
+`<message name>_edited.txt`; if that file already exists, a numbered name is
+used instead. The original message remains unchanged and is used for attachments
+and download links. For `.msg` orders, quantity lookup uses the edited text,
+not the original message or attached spreadsheets. Eskaro product codes still
+come from the original message, but their quantities come from the edited text.
+`.eml` processing currently saves attachments and downloads without automatically
+assigning quantities.
+Message attachments and supported downloads are
 saved to the configured attachments folder by default; uncheck the extraction
 option in the GUI to skip this. Direct Outlook dragging depends on the client
 providing a virtual message file; if it does not, save the message as `.msg` or

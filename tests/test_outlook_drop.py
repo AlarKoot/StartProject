@@ -179,10 +179,13 @@ def test_drop_area_emits_virtual_message_payload(application) -> None:
 
 def test_app_enables_project_creation_for_virtual_message(application) -> None:
     window = App()
-    window.handle_message_payload_dropped("order.msg", b"outlook message")
+    content = b"Subject: 1234567 - Sample\nContent-Type: text/plain; charset=utf-8\n\n100 pcs artwork"
+    window.handle_message_payload_dropped("order.eml", content)
 
     assert window.message_path is None
-    assert window.message_payload == ("order.msg", b"outlook message")
+    assert window.message_payload == ("order.eml", content)
+    assert window.message_editor.toPlainText() == "100 pcs artwork"
+    assert window.folder_name_field.text() == "1234567 sample"
     assert window.create_button.isEnabled()
     window.close()
 
@@ -196,6 +199,7 @@ def test_worker_removes_temporary_message_after_processing(
         message_path: Path,
         *,
         reveal_after_creation: bool,
+        folder_name: str | None,
     ) -> Path:
         assert reveal_after_creation is False
         observed["path"] = message_path
@@ -235,6 +239,7 @@ def test_worker_removes_temporary_message_after_processing_error() -> None:
         message_path: Path,
         *,
         reveal_after_creation: bool,
+        folder_name: str | None,
     ) -> Path:
         nonlocal observed_path
         assert reveal_after_creation is False
@@ -276,7 +281,9 @@ def test_worker_reports_archive_matches(
         lambda success, message: results.append((success, message))
     )
 
-    def create_project(path: Path, *, reveal_after_creation: bool) -> Path:
+    def create_project(
+        path: Path, *, reveal_after_creation: bool, folder_name: str | None,
+    ) -> Path:
         path.unlink()
         return project
 
@@ -311,7 +318,9 @@ def test_worker_reports_crc_when_no_archive_match(tmp_path: Path) -> None:
         lambda success, message: results.append((success, message))
     )
 
-    def create_project(path: Path, *, reveal_after_creation: bool) -> Path:
+    def create_project(
+        path: Path, *, reveal_after_creation: bool, folder_name: str | None,
+    ) -> Path:
         path.unlink()
         return tmp_path / "project"
 
@@ -403,7 +412,9 @@ def test_gui_order_dialog_unblocks_worker_thread(
     selected_rows: list[int | None] = []
     results: list[tuple[bool, str]] = []
 
-    def create_project(path: Path, *, reveal_after_creation: bool) -> Path:
+    def create_project(
+        path: Path, *, reveal_after_creation: bool, folder_name: str | None,
+    ) -> Path:
         path.unlink()
         return tmp_path / "project"
 

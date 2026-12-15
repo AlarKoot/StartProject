@@ -85,6 +85,16 @@ class FuzzyMatchTests(unittest.TestCase):
 
 
 class NetworkPathTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows shortcut support is required")
+    def test_create_network_shortcut_preserves_unicode_target(self) -> None:
+        target = Path(r"\\server\share\Töösse")
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            shortcut = get_pdf_from_msg.create_network_shortcut(
+                target, Path(temporary_directory), "order", 1, False
+            )
+
+            self.assertIn(str(target).encode("utf-16le"), shortcut.read_bytes())
+
     def test_download_provider_legacy_entry_points(self) -> None:
         package_root = Path(get_pdf_from_msg.__file__).resolve().parent
         for provider in ("dropbox", "google_drive", "one_drive", "we_transfer"):
@@ -717,6 +727,41 @@ class ArchiveMatchingTests(unittest.TestCase):
                     )
                 )
             self.assertEqual(json.loads(manifest.read_text(encoding="utf-8")), [downloaded])
+
+    def test_eskaro_downloader_receives_edited_quantity_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            edited = root / "order_edited (2).txt"
+            edited.write_text("12345 artwork\n300 tk", encoding="utf-8")
+            message = SimpleNamespace(
+                subject="1234567 - Eskaro", body="old quantity", close=lambda: None
+            )
+            commands: list[list[str]] = []
+
+            def run_downloader(args: list[str], *, check: bool) -> SimpleNamespace:
+                commands.append(args)
+                Path(args[args.index("--output-manifest") + 1]).write_text(
+                    "[]", encoding="utf-8"
+                )
+                return SimpleNamespace(returncode=0)
+
+            with (
+                patch.object(get_pdf_from_msg, "load_settings", return_value={
+                    "save_attachment_types": [".pdf"],
+                    "extract_saved_archives": False,
+                }),
+                patch.object(get_pdf_from_msg.extract_msg, "Message", return_value=message),
+                patch.object(get_pdf_from_msg, "save_attachments", return_value=([], {})),
+                patch.object(get_pdf_from_msg.subprocess, "run", side_effect=run_downloader),
+            ):
+                self.assertEqual(
+                    get_pdf_from_msg.process(
+                        root / "order.msg", False, root / "output",
+                        quantity_text_path=edited,
+                    ),
+                    0,
+                )
+            self.assertEqual(commands[0][commands[0].index("--quantity-text") + 1], str(edited))
 
     def test_eskaro_download_does_not_overwrite_existing_files(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

@@ -1,5 +1,6 @@
 import json
 import os
+from email.message import EmailMessage
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,6 +17,7 @@ from start_project.gui import (
     MessageDropArea,
     ProjectCreationWorker,
     SettingsTab,
+    read_message_body,
 )
 
 
@@ -101,13 +103,15 @@ def test_drop_area_emits_local_file_paths(application: QApplication, tmp_path: P
 
 def test_drop_selects_supported_existing_message(application: QApplication, tmp_path: Path) -> None:
     message_path = tmp_path / "order.eml"
-    message_path.touch()
+    message_path.write_bytes(b"Subject: 1234567 - Sample\n\n100 pcs artwork\nUnimportant")
     window = App()
 
     window.handle_dropped_paths([str(message_path)])
     application.processEvents()
 
     assert window.message_path == message_path
+    assert window.message_editor.toPlainText() == "100 pcs artwork\nUnimportant"
+    assert window.folder_name_field.text() == "1234567 sample"
     assert window.create_button.isEnabled()
     window.close()
 
@@ -116,8 +120,8 @@ def test_unsupported_drop_clears_previous_selection(
     application: QApplication,
     tmp_path: Path,
 ) -> None:
-    message_path = tmp_path / "order.msg"
-    message_path.touch()
+    message_path = tmp_path / "order.eml"
+    message_path.write_bytes(b"Subject: Order\n\nSome text")
     unsupported_path = tmp_path / "notes.txt"
     unsupported_path.touch()
     window = App()
@@ -127,9 +131,204 @@ def test_unsupported_drop_clears_previous_selection(
     application.processEvents()
 
     assert window.message_path is None
+    assert window.message_editor.toPlainText() == ""
+    assert not window.message_editor.isEnabled()
+    assert window.folder_name_field.text() == ""
+    assert not window.folder_name_field.isEnabled()
     assert not window.create_button.isEnabled()
     assert "Outlook" in window.status.text()
     window.close()
+
+
+def test_message_preview_prefers_plain_text_and_ignores_attachments(
+    application: QApplication, tmp_path: Path,
+) -> None:
+    message = EmailMessage()
+    message.set_content("100 pcs artwork")
+    message.add_alternative("<p>HTML copy</p>", subtype="html")
+    message.add_attachment("Attachment text", filename="notes.txt")
+    path = tmp_path / "order.eml"
+    path.write_bytes(message.as_bytes())
+
+    assert read_message_body(path) == "100 pcs artwork\n"
+
+
+def test_message_preview_collapses_extra_blank_lines(
+    application: QApplication, tmp_path: Path,
+) -> None:
+    path = tmp_path / "order.eml"
+    path.write_bytes(
+        b"Subject: 1234567 - Sample\n\nfirst line\r\r\nsecond line"
+    )
+    window = App()
+
+    window.select_message(str(path))
+
+    assert window.message_editor.toPlainText() == "first line\nsecond line"
+    window.close()
+
+
+def test_message_preview_renders_html_and_outlook_message(
+    application: QApplication, tmp_path: Path,
+) -> None:
+    path = tmp_path / "order.eml"
+    path.write_bytes(b"Content-Type: text/html; charset=utf-8\n\n<p>100 pcs artwork</p>")
+    assert read_message_body(path) == "100 pcs artwork"
+
+    with patch("start_project.gui.extract_msg.Message") as message_class:
+        message_class.return_value.body = "200 pcs label"
+        assert read_message_body(tmp_path / "order.msg") == "200 pcs label"
+        message_class.return_value.close.assert_called_once()
+
+    with patch("start_project.gui.extract_msg.Message") as message_class:
+        message_class.return_value.body = ""
+        message_class.return_value.htmlBody = "<p>K\u00f5ik</p>".encode("cp1252")
+        message_class.return_value.stringEncoding = "cp1252"
+        assert read_message_body(tmp_path / "order.msg") == "K\u00f5ik"
+        message_class.return_value.close.assert_called_once()
+
+
+def test_invalid_message_does_not_leave_previous_text(
+    application: QApplication, tmp_path: Path,
+) -> None:
+    path = tmp_path / "order.eml"
+    path.write_bytes(b"\nFirst order")
+    window = App()
+    window.select_message(str(path))
+    window.handle_message_payload_dropped("broken.msg", b"not a message")
+
+    assert not window.create_button.isEnabled()
+    assert window.message_editor.toPlainText() == ""
+    assert "Could not read message body" in window.status.text()
+    window.close()
+
+
+def test_gui_passes_current_editor_text_to_worker(
+    application: QApplication, tmp_path: Path,
+) -> None:
+    path = tmp_path / "order.eml"
+    path.write_bytes(b"Subject: 1234567 - Sample\n\nOriginal text")
+    window = App()
+    window.select_message(str(path))
+    window.message_editor.setPlainText("100 pcs label")
+    window.folder_name_field.setText("1234567 Custom")
+
+    with patch("start_project.gui.ProjectCreationWorker") as worker:
+        window.create_selected_project()
+
+    worker.assert_called_once_with(
+        path, None, window.extract_attachments_checkbox.isChecked(), "100 pcs label",
+        "1234567 Custom",
+    )
+    worker.return_value.start.assert_called_once()
+    window.worker = None
+    window.close()
+
+
+def test_gui_reports_invalid_folder_name_before_starting_worker(
+    application: QApplication, tmp_path: Path,
+) -> None:
+    path = tmp_path / "order.eml"
+    path.write_bytes(b"Subject: 1234567 - Sample\n\nOriginal text")
+    window = App()
+    window.select_message(str(path))
+    window.folder_name_field.setText(r"..\outside")
+
+    with patch("start_project.gui.ProjectCreationWorker") as worker:
+        window.create_selected_project()
+
+    worker.assert_not_called()
+    assert "valid Windows folder name" in window.status.text()
+    assert window.message_editor.toPlainText() == "Original text"
+    window.close()
+
+
+def test_preview_uses_saved_client_naming_settings(
+    application: QApplication, tmp_path: Path,
+) -> None:
+    path = tmp_path / "order.eml"
+    path.write_bytes(b"Subject: 1234567 - Example company\n\nOriginal text")
+    window = App()
+    with patch("start_project.gui.load_settings", return_value={
+        "client_names": {"Example company": "Alias"},
+        "client_name_exceptions": {},
+        "client_name_suffixes": [],
+    }):
+        window.select_message(str(path))
+    assert window.folder_name_field.text() == "1234567 alias"
+    window.close()
+
+
+@pytest.mark.parametrize("virtual", [False, True])
+@pytest.mark.parametrize("extract", [False, True])
+def test_worker_saves_edited_text_beside_message_without_overwriting(
+    tmp_path: Path, virtual: bool, extract: bool,
+) -> None:
+    source = tmp_path / "order.eml"
+    content = b"Subject: Order\n\nOriginal text"
+    source.write_bytes(content)
+    message_folder = tmp_path / "project" / "messages"
+    message_folder.mkdir(parents=True)
+    (message_folder / "order_edited.txt").write_text("Previous edit", encoding="utf-8")
+    worker = ProjectCreationWorker(
+        None if virtual else source,
+        ("order.eml", content) if virtual else None,
+        extract,
+        "100 pcs label\n",
+        "1234567 Custom",
+    )
+    created: list[str] = []
+    worker.project_created.connect(created.append)
+
+    def create(
+        path: Path, *, reveal_after_creation: bool, folder_name: str | None,
+    ) -> Path:
+        assert folder_name == "1234567 Custom"
+        (message_folder / path.name).write_bytes(path.read_bytes())
+        path.unlink()
+        return message_folder.parent
+
+    with (
+        patch("start_project.gui.load_settings", return_value={
+            "save_message_path": "messages",
+            "save_attachments_path": "attachments",
+            "open_after_processing": False,
+        }),
+        patch("start_project.gui.create_project", side_effect=create),
+        patch("start_project.gui.process_msg", return_value=0) as process,
+    ):
+        worker.run()
+
+    assert created == [str(message_folder.parent)]
+    assert (message_folder / "order.eml").read_bytes() == content
+    assert (message_folder / "order_edited.txt").read_text(encoding="utf-8") == "Previous edit"
+    assert (message_folder / "order_edited (2).txt").read_bytes() == b"100 pcs label\n"
+    assert process.called == extract
+    if extract:
+        assert process.call_args.kwargs["quantity_text_path"] == message_folder / "order_edited (2).txt"
+
+
+def test_worker_reports_save_failure_without_processing(tmp_path: Path) -> None:
+    source = tmp_path / "order.eml"
+    source.touch()
+    worker = ProjectCreationWorker(source, None, True, "Edited text")
+    failures: list[str] = []
+    worker.message_save_failed.connect(failures.append)
+    with (
+        patch("start_project.gui.load_settings", return_value={
+            "save_message_path": "messages",
+            "save_attachments_path": "attachments",
+            "open_after_processing": False,
+        }),
+        patch("start_project.gui.create_project", return_value=tmp_path / "project"),
+        patch("start_project.gui.save_edited_message", side_effect=OSError("disk full")),
+        patch("start_project.gui.process_msg") as process,
+    ):
+        worker.run()
+
+    assert failures and "disk full" in failures[0]
+    assert "Project created" in failures[0]
+    process.assert_not_called()
 
 
 def test_settings_tab_updates_editable_settings_and_preserves_other_values(
@@ -266,6 +465,7 @@ def test_worker_processes_attachments_in_configured_folder(
         message_path: Path,
         *,
         reveal_after_creation: bool,
+        folder_name: str | None,
     ) -> Path:
         assert reveal_after_creation is False
         message_path.unlink()
@@ -305,6 +505,7 @@ def test_worker_processes_attachments_in_configured_folder(
         dry_run=False,
         output_dir=project_folder / "__" / "__ original files",
         order_selector=worker.select_order,
+        quantity_text_path=None,
     )
     reveal_project_folder.assert_called_once_with(
         project_folder / "__" / "__ original files"
