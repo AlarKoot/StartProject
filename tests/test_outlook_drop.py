@@ -302,6 +302,43 @@ def test_worker_reports_archive_matches(
     assert "Copied existing archived file 'source.ai'" in results[0][1]
 
 
+def test_worker_reports_crc_when_no_archive_match(tmp_path: Path) -> None:
+    message_path = tmp_path / "order.eml"
+    message_path.write_bytes(b"message")
+    worker = ProjectCreationWorker(message_path, None, extract_attachments=True)
+    results: list[tuple[bool, str]] = []
+    worker.attachment_processing_finished.connect(
+        lambda success, message: results.append((success, message))
+    )
+
+    def create_project(path: Path, *, reveal_after_creation: bool) -> Path:
+        path.unlink()
+        return tmp_path / "project"
+
+    def process_msg(*args: object, **kwargs: object) -> int:
+        print("CRC32: artwork.pdf = 12345678")
+        print("CRC32: no archive match; saved as artwork 12345678.pdf")
+        return 0
+
+    with (
+        patch(
+            "start_project.gui.load_settings",
+            return_value={
+                "save_message_path": "messages",
+                "save_attachments_path": "attachments",
+                "open_after_processing": False,
+            },
+        ),
+        patch("start_project.gui.create_project", side_effect=create_project),
+        patch("start_project.gui.process_msg", side_effect=process_msg),
+    ):
+        worker.run()
+
+    assert results and results[0][0]
+    assert "CRC32: artwork.pdf = 12345678" in results[0][1]
+    assert "no archive match" in results[0][1]
+
+
 @pytest.mark.parametrize("accepted", [True, False])
 def test_worker_uses_gui_for_ambiguous_order_selection(
     application: QApplication, accepted: bool

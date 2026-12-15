@@ -359,7 +359,7 @@ class ProjectCreationWorker(QThread):
                     else:
                         archive_matches = [
                             line for line in stdout.getvalue().splitlines()
-                            if line.startswith("Copied existing archived file ")
+                            if line.startswith(("CRC32:", "Copied existing archived file "))
                         ]
                         self.attachment_processing_finished.emit(
                             True,
