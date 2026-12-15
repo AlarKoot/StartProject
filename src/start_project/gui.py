@@ -244,18 +244,19 @@ def virtual_message_from_mime_data(mime_data: QMimeData) -> tuple[str, bytes]:
     )
 
 
-class MessageDropArea(QLabel):
+class MessageDropArea(QPlainTextEdit):
     paths_dropped = Signal(list)
     message_payload_dropped = Signal(str, bytes)
     drop_rejected = Signal(str)
 
     def __init__(self) -> None:
-        super().__init__("Drop one Outlook message or .msg/.eml file here")
+        super().__init__()
         self.setAcceptDrops(True)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setMinimumHeight(140)
+        self.setReadOnly(True)
+        self.setPlaceholderText("Drop one Outlook message or .msg/.eml file here")
+        self.setMinimumHeight(240)
         self.setStyleSheet(
-            "QLabel { border: 2px dashed #7b8794; border-radius: 8px; "
+            "QPlainTextEdit { border: 2px dashed #7b8794; border-radius: 8px; "
             "padding: 20px; }"
         )
 
@@ -743,8 +744,17 @@ class App(QMainWindow):
         )
         project_tab = QWidget()
         project_layout = QVBoxLayout(project_tab)
+        project_layout.addWidget(QLabel("Project folder name"))
+        self.folder_name_field = QLineEdit()
+        self.folder_name_field.setPlaceholderText("Project folder name")
+        self.folder_name_field.setEnabled(False)
+        project_layout.addWidget(self.folder_name_field)
+
         project_layout.addWidget(
             QLabel("Create a project folder from an order message")
+        )
+        project_layout.addWidget(
+            QLabel("Message text (edit before creating the project)")
         )
         self.drop_area = MessageDropArea()
         self.drop_area.paths_dropped.connect(self.handle_dropped_paths)
@@ -752,24 +762,12 @@ class App(QMainWindow):
             self.handle_message_payload_dropped
         )
         self.drop_area.drop_rejected.connect(self.handle_drop_rejected)
-        project_layout.addWidget(self.drop_area)
+        self.message_editor = self.drop_area
+        project_layout.addWidget(self.message_editor, 1)
 
         self.selected_message = QLabel("No message selected")
         self.selected_message.setWordWrap(True)
         project_layout.addWidget(self.selected_message)
-
-        project_layout.addWidget(QLabel("Project folder name"))
-        self.folder_name_field = QLineEdit()
-        self.folder_name_field.setPlaceholderText("Project folder name")
-        self.folder_name_field.setEnabled(False)
-        project_layout.addWidget(self.folder_name_field)
-
-        project_layout.addWidget(QLabel("Message text (edit before creating the project)"))
-        self.message_editor = QPlainTextEdit()
-        self.message_editor.setPlaceholderText("The selected message text will appear here.")
-        self.message_editor.setEnabled(False)
-        self.message_editor.setMinimumHeight(240)
-        project_layout.addWidget(self.message_editor, 1)
 
         buttons = QHBoxLayout()
         self.choose_button = QPushButton("Choose message…")
@@ -844,7 +842,7 @@ class App(QMainWindow):
     def populate_message_preview(self, message_path: Path) -> None:
         body = _normalize_preview_text(read_message_body(message_path))
         self.message_editor.setPlainText(body)
-        self.message_editor.setEnabled(True)
+        self.message_editor.setReadOnly(False)
         self.folder_name_field.setEnabled(True)
         try:
             subject = read_message_subject(message_path)
@@ -860,7 +858,7 @@ class App(QMainWindow):
         self.message_path = None
         self.message_payload = None
         self.message_editor.clear()
-        self.message_editor.setEnabled(False)
+        self.message_editor.setReadOnly(True)
         self.folder_name_field.clear()
         self.folder_name_field.setEnabled(False)
         self.selected_message.setText("No valid message selected")

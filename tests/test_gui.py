@@ -110,6 +110,11 @@ def test_drop_selects_supported_existing_message(application: QApplication, tmp_
     application.processEvents()
 
     assert window.message_path == message_path
+    project_layout = window.tabs.widget(0).layout()
+    assert project_layout.itemAt(0).widget().text() == "Project folder name"
+    assert project_layout.itemAt(1).widget() is window.folder_name_field
+    assert window.message_editor is window.drop_area
+    assert not window.message_editor.isReadOnly()
     assert window.message_editor.toPlainText() == "100 pcs artwork\nUnimportant"
     assert window.folder_name_field.text() == "1234567 sample"
     assert window.extract_attachments_checkbox.parentWidget() is window.settings_tab
@@ -133,7 +138,8 @@ def test_unsupported_drop_clears_previous_selection(
 
     assert window.message_path is None
     assert window.message_editor.toPlainText() == ""
-    assert not window.message_editor.isEnabled()
+    assert window.message_editor.isReadOnly()
+    assert window.message_editor.isEnabled()
     assert window.folder_name_field.text() == ""
     assert not window.folder_name_field.isEnabled()
     assert not window.create_button.isEnabled()
