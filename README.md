@@ -85,10 +85,11 @@ come from the original message, but their quantities come from the edited text.
 `.eml` processing currently saves attachments and downloads without automatically
 assigning quantities.
 Message attachments and supported downloads are
-saved to the configured attachments folder by default; uncheck the extraction
-option in the GUI to skip this. Direct Outlook dragging depends on the client
-providing a virtual message file; if it does not, save the message as `.msg` or
-`.eml` and drop that file instead.
+saved to the configured attachments folder by default; uncheck **Save
+attachments and process downloadable links** in the Settings tab to skip this.
+Direct Outlook dragging depends on the client providing a virtual message
+file; if it does not, save the message as `.msg` or `.eml` and drop that file
+instead.
 Hidden and inline message-body images, such as signature logos, are not saved;
 ordinary image attachments are retained.
 
@@ -101,6 +102,8 @@ Attachments and files from supported downloadable links go to
 link file types, and `extract_saved_archives` enables extracting allowed files from
 ZIP and 7-Zip archives. **Save settings** writes changes to
 `src/start_project/settings.json`; archive extraction is enabled by default.
+The attachment-processing checkbox is also saved there as
+`read_message_data_by_default`.
 The GUI's logging checkbox updates the Eskaro FTP site's logging option.
 `open_after_processing` controls whether the output folder opens when processing
 finishes. `open_after_processing_path` can refer to `save_attachments_path`;

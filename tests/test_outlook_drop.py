@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QByteArray, QEventLoop, QMimeData, QTimer
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QCheckBox, QWidget
 
 from start_project.gui import (
     App,
@@ -404,7 +404,10 @@ def test_gui_order_dialog_unblocks_worker_thread(
     application: QApplication, tmp_path: Path
 ) -> None:
     class SettingsStub(QWidget):
-        read_message_data_by_default = True
+        def __init__(self) -> None:
+            super().__init__()
+            self.extract_attachments_checkbox = QCheckBox()
+            self.extract_attachments_checkbox.setChecked(True)
 
     message_path = tmp_path / "order.msg"
     message_path.touch()

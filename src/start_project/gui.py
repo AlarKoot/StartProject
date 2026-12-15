@@ -470,7 +470,6 @@ class SettingsTab(QWidget):
         self.settings_path = settings_path
         self.ftp_settings_path = ftp_settings_path
         self.path_fields: dict[str, QLineEdit] = {}
-        self.read_message_data_by_default = True
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -502,6 +501,10 @@ class SettingsTab(QWidget):
             ", ".join(DEFAULT_DOWNLOAD_FILE_TYPES)
         )
         form.addRow("Download file types", self.save_attachment_types_field)
+        self.extract_attachments_checkbox = QCheckBox(
+            "Save attachments and process downloadable links"
+        )
+        form.addRow("Message processing", self.extract_attachments_checkbox)
         self.extract_saved_archives_checkbox = QCheckBox("Extract downloaded archives")
         form.addRow("Archives", self.extract_saved_archives_checkbox)
         self.logging_checkbox = QCheckBox("Enable logging")
@@ -569,10 +572,9 @@ class SettingsTab(QWidget):
                 raise ValueError(f"Setting '{key}' must be a non-empty string.")
 
         normalized_settings = load_settings(self.settings_path)
-        self.read_message_data_by_default = cast(
-            bool,
-            normalized_settings["read_message_data_by_default"],
-        )
+        settings["read_message_data_by_default"] = normalized_settings[
+            "read_message_data_by_default"
+        ]
         settings["save_message_path"] = normalized_settings["save_message_path"]
         settings["save_attachments_path"] = normalized_settings[
             "save_attachments_path"
@@ -607,6 +609,9 @@ class SettingsTab(QWidget):
         self.save_attachment_types_field.setText(
             ", ".join(cast(list[str], settings["save_attachment_types"]))
         )
+        self.extract_attachments_checkbox.setChecked(
+            cast(bool, settings["read_message_data_by_default"])
+        )
         self.extract_saved_archives_checkbox.setChecked(
             cast(bool, settings["extract_saved_archives"])
         )
@@ -630,6 +635,9 @@ class SettingsTab(QWidget):
             for item in self.save_attachment_types_field.text().split(",")
             if item.strip()
         ]
+        values["read_message_data_by_default"] = (
+            self.extract_attachments_checkbox.isChecked()
+        )
         try:
             values["save_attachment_types"] = normalize_download_file_types(
                 raw_file_types
@@ -730,18 +738,14 @@ class App(QMainWindow):
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
 
+        self.extract_attachments_checkbox = (
+            self.settings_tab.extract_attachments_checkbox
+        )
         project_tab = QWidget()
         project_layout = QVBoxLayout(project_tab)
         project_layout.addWidget(
             QLabel("Create a project folder from an order message")
         )
-        self.extract_attachments_checkbox = QCheckBox(
-            "Save attachments and process downloadable links"
-        )
-        self.extract_attachments_checkbox.setChecked(
-            self.settings_tab.read_message_data_by_default
-        )
-        project_layout.addWidget(self.extract_attachments_checkbox)
         self.drop_area = MessageDropArea()
         self.drop_area.paths_dropped.connect(self.handle_dropped_paths)
         self.drop_area.message_payload_dropped.connect(

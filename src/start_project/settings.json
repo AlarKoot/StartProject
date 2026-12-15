@@ -8,7 +8,10 @@
     "file_descriptor_name_offset": 72,
     "file_descriptor_w_name_size": 520,
     "file_descriptor_a_name_size": 260,
-    "message_suffixes": [".msg", ".eml"]
+    "message_suffixes": [
+      ".msg",
+      ".eml"
+    ]
   },
   "save_attachment_types": [
     ".pdf",
@@ -17,7 +20,11 @@
     ".indd",
     ".svg",
     ".zip",
-    ".7zip"
+    ".7zip",
+    ".doc",
+    ".docx",
+    ".xls",
+    ".xlsx"
   ],
   "extract_saved_archives": true,
   "client_names": {

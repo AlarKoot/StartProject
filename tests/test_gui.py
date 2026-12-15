@@ -112,6 +112,7 @@ def test_drop_selects_supported_existing_message(application: QApplication, tmp_
     assert window.message_path == message_path
     assert window.message_editor.toPlainText() == "100 pcs artwork\nUnimportant"
     assert window.folder_name_field.text() == "1234567 sample"
+    assert window.extract_attachments_checkbox.parentWidget() is window.settings_tab
     assert window.create_button.isEnabled()
     window.close()
 
@@ -356,6 +357,7 @@ def test_settings_tab_updates_editable_settings_and_preserves_other_values(
     tab = SettingsTab(settings_path, ftp_settings_path)
 
     assert tab.logging_checkbox.isChecked()
+    assert tab.extract_attachments_checkbox.isChecked()
     tab.path_fields["template_folder"].setText(r"D:\new-template")
     tab.path_fields["working_folder"].setText(r"D:\new-destination")
     tab.path_fields["archive_folder"].setText(r"D:\new-existing")
@@ -364,6 +366,7 @@ def test_settings_tab_updates_editable_settings_and_preserves_other_values(
     tab.save_attachment_types_field.setText(
         ".pdf, .ai, .eps, .svg, .png, .zip, .7zip, .jpg, .jpeg, .tif, .tiff"
     )
+    tab.extract_attachments_checkbox.setChecked(False)
     tab.extract_saved_archives_checkbox.setChecked(True)
     tab.logging_checkbox.setChecked(False)
     tab.save_button.click()
@@ -391,6 +394,7 @@ def test_settings_tab_updates_editable_settings_and_preserves_other_values(
         ".tif",
         ".tiff",
     ]
+    assert saved_settings["read_message_data_by_default"] is False
     assert saved_settings["extract_saved_archives"] is True
     assert "download_file_types" not in saved_settings
     assert "message_subfolder" not in saved_settings
@@ -401,6 +405,9 @@ def test_settings_tab_updates_editable_settings_and_preserves_other_values(
     assert saved_settings["client_names"] == {"Example": "example"}
     assert not list(tmp_path.glob(".settings.json.*.tmp"))
     assert not list(tmp_path.glob(".ftp_list.json.*.tmp"))
+    reloaded_tab = SettingsTab(settings_path, ftp_settings_path)
+    assert not reloaded_tab.extract_attachments_checkbox.isChecked()
+    reloaded_tab.close()
     tab.extract_saved_archives_checkbox.setChecked(False)
     tab.save_button.click()
     assert json.loads(settings_path.read_text(encoding="utf-8"))[
