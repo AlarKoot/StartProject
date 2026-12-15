@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-<<<<<<< HEAD
 import json
 import re
 import sys
@@ -27,25 +26,10 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QPushButton,
     QTabWidget,
-=======
-import sys
-from pathlib import Path
-
-from PySide6.QtCore import QThread, Qt, Signal
-from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDragMoveEvent, QDropEvent
-from PySide6.QtWidgets import (
-    QApplication,
-    QFileDialog,
-    QHBoxLayout,
-    QLabel,
-    QMainWindow,
-    QPushButton,
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
     QVBoxLayout,
     QWidget,
 )
 
-<<<<<<< HEAD
 from .ftp_settings import (
     DEFAULT_FTP_SITE,
     FTP_SETTINGS_FILE,
@@ -71,133 +55,6 @@ from .start_project import (
     relative_project_path,
     reveal_project_folder,
 )
-=======
-from .start_project import create_project
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
-
-
-WINDOWS_MIME_PREFIX = "application/x-qt-windows-mime"
-FILE_DESCRIPTOR_FORMATS = ("FileGroupDescriptorW", "FileGroupDescriptor")
-VIRTUAL_FILE_GROUP_FORMATS = {name.casefold() for name in FILE_DESCRIPTOR_FORMATS}
-FILE_CONTENTS_FORMAT = "FileContents"
-_FORMAT_PARAMETER = re.compile(r"^([^=]+)=(.*)$")
-
-
-def _windows_format(format_name: str) -> tuple[str, int | None] | None:
-    parts = format_name.split(";")
-    if not parts or parts[0].casefold() != WINDOWS_MIME_PREFIX:
-        return None
-
-    parameters: dict[str, str] = {}
-    for part in parts[1:]:
-        match = _FORMAT_PARAMETER.match(part.strip())
-        if match is not None:
-            parameters[match.group(1).strip().casefold()] = (
-                match.group(2).strip().strip('"')
-            )
-
-    native_name = parameters.get("value")
-    if native_name is None:
-        return None
-    index_value = parameters.get("index")
-    if index_value is None:
-        return native_name, None
-    try:
-        return native_name, int(index_value)
-    except ValueError:
-        return None
-
-
-def has_virtual_message(mime_data: QMimeData) -> bool:
-    return any(
-        parsed[0].casefold() in VIRTUAL_FILE_GROUP_FORMATS
-        for format_name in mime_data.formats()
-        if (parsed := _windows_format(format_name)) is not None
-    )
-
-
-def virtual_message_from_mime_data(mime_data: QMimeData) -> tuple[str, bytes]:
-    formats = mime_data.formats()
-    parsed_formats = [
-        (format_name, _windows_format(format_name))
-        for format_name in formats
-    ]
-
-    descriptor = next(
-        (
-            (format_name, native_name)
-            for format_name, parsed in parsed_formats
-            if parsed is not None
-            for native_name, _ in (parsed,)
-            if native_name.casefold() == "filegroupdescriptorw"
-        ),
-        None,
-    )
-    unicode_name = descriptor is not None
-    if descriptor is None:
-        descriptor = next(
-            (
-                (format_name, native_name)
-                for format_name, parsed in parsed_formats
-                if parsed is not None
-                for native_name, _ in (parsed,)
-                if native_name.casefold() == "filegroupdescriptor"
-            ),
-            None,
-        )
-    if descriptor is None:
-        raise ValueError(
-            "Outlook did not provide a message file. Save it as .msg or .eml, "
-            "then drop the saved file."
-        )
-
-    filename = descriptor_filename(
-        bytes(mime_data.data(descriptor[0]).data()),
-        unicode_name=unicode_name,
-    )
-    content_formats = [
-        (format_name, index)
-        for format_name, parsed in parsed_formats
-        if parsed is not None
-        for native_name, index in (parsed,)
-        if native_name.casefold() == FILE_CONTENTS_FORMAT.casefold()
-    ]
-    if not content_formats:
-        raise ValueError("Outlook did not provide the message contents.")
-
-    advertised_indexes = {
-        index for _, index in content_formats if index is not None
-    }
-    has_unindexed_contents = any(
-        index is None for _, index in content_formats
-    )
-    if has_unindexed_contents and 0 not in advertised_indexes:
-        content_formats.append(
-            (
-                f'{WINDOWS_MIME_PREFIX};value="{FILE_CONTENTS_FORMAT}";index=0',
-                0,
-            )
-        )
-
-    content_formats.sort(
-        key=lambda item: (
-            0 if item[1] == 0 else 1 if item[1] is None else item[1] + 2
-        )
-    )
-    for format_name, _ in content_formats:
-        content = bytes(mime_data.data(format_name).data())
-        if content:
-            return filename, content
-
-    available_indexes = ", ".join(
-        str(index) for index in sorted(advertised_indexes)
-    )
-    if not available_indexes:
-        available_indexes = "unindexed"
-    raise ValueError(
-        "Outlook advertised message contents but returned no data "
-        f"(FileContents indexes: {available_indexes})."
-    )
 
 
 WINDOWS_MIME_PREFIX = "application/x-qt-windows-mime"
@@ -326,17 +183,11 @@ def virtual_message_from_mime_data(mime_data: QMimeData) -> tuple[str, bytes]:
 
 class MessageDropArea(QLabel):
     paths_dropped = Signal(list)
-<<<<<<< HEAD
     message_payload_dropped = Signal(str, bytes)
     drop_rejected = Signal(str)
 
     def __init__(self) -> None:
         super().__init__("Drop one Outlook message or .msg/.eml file here")
-=======
-
-    def __init__(self) -> None:
-        super().__init__("Drop one Outlook .msg or .eml message here")
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
         self.setAcceptDrops(True)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumHeight(140)
@@ -345,7 +196,6 @@ class MessageDropArea(QLabel):
             "padding: 20px; }"
         )
 
-<<<<<<< HEAD
     @staticmethod
     def can_accept(mime_data: QMimeData) -> bool:
         urls = mime_data.urls()
@@ -358,28 +208,17 @@ class MessageDropArea(QLabel):
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if self.can_accept(event.mimeData()):
-=======
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        urls = event.mimeData().urls()
-        if urls and all(url.isLocalFile() for url in urls):
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dragMoveEvent(self, event: QDragMoveEvent) -> None:
-<<<<<<< HEAD
         if self.can_accept(event.mimeData()):
-=======
-        urls = event.mimeData().urls()
-        if urls and all(url.isLocalFile() for url in urls):
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dropEvent(self, event: QDropEvent) -> None:
-<<<<<<< HEAD
         mime_data = event.mimeData()
         urls = mime_data.urls()
         if urls and all(url.isLocalFile() for url in urls):
@@ -399,20 +238,12 @@ class MessageDropArea(QLabel):
                 "Outlook did not provide a .msg or .eml file. Save the message "
                 "as a file, then drop it here."
             )
-=======
-        urls = event.mimeData().urls()
-        if urls and all(url.isLocalFile() for url in urls):
-            self.paths_dropped.emit([url.toLocalFile() for url in urls])
-            event.acceptProposedAction()
-        else:
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
             event.ignore()
 
 
 class ProjectCreationWorker(QThread):
     project_created = Signal(str)
     creation_failed = Signal(str)
-<<<<<<< HEAD
     attachment_processing_finished = Signal(bool, str)
     order_selection_requested = Signal(str, list)
 
@@ -487,21 +318,10 @@ class ProjectCreationWorker(QThread):
                 message_was_moved = not self.message_path.exists()
             else:
                 raise ValueError("No Outlook message is selected.")
-=======
-
-    def __init__(self, message_path: Path) -> None:
-        super().__init__()
-        self.message_path = message_path
-
-    def run(self) -> None:
-        try:
-            project_folder = create_project(self.message_path)
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
         except (OSError, ValueError) as error:
             self.creation_failed.emit(str(error))
         else:
             self.project_created.emit(str(project_folder))
-<<<<<<< HEAD
             if self.extract_attachments:
                 saved_message = project_folder / save_message_path / filename
                 if not message_was_moved:
@@ -809,15 +629,12 @@ class SettingsTab(QWidget):
         color = "#b42318" if error else "#247a3c"
         self.status.setStyleSheet(f"color: {color};")
         self.status.setText(message)
-=======
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
 
 
 class App(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.message_path: Path | None = None
-<<<<<<< HEAD
         self.message_payload: tuple[str, bytes] | None = None
         self.worker: ProjectCreationWorker | None = None
 
@@ -825,18 +642,10 @@ class App(QMainWindow):
         self.resize(700, 420)
         self.setMinimumSize(560, 360)
         self.settings_tab = SettingsTab()
-=======
-        self.worker: ProjectCreationWorker | None = None
-
-        self.setWindowTitle("Create Project")
-        self.resize(520, 300)
-        self.setMinimumSize(420, 260)
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
 
         body = QWidget()
         self.setCentralWidget(body)
         layout = QVBoxLayout(body)
-<<<<<<< HEAD
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
 
@@ -863,17 +672,6 @@ class App(QMainWindow):
         self.selected_message = QLabel("No message selected")
         self.selected_message.setWordWrap(True)
         project_layout.addWidget(self.selected_message)
-=======
-        layout.addWidget(QLabel("Create a project folder from an order message"))
-
-        self.drop_area = MessageDropArea()
-        self.drop_area.paths_dropped.connect(self.handle_dropped_paths)
-        layout.addWidget(self.drop_area)
-
-        self.selected_message = QLabel("No message selected")
-        self.selected_message.setWordWrap(True)
-        layout.addWidget(self.selected_message)
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
 
         buttons = QHBoxLayout()
         self.choose_button = QPushButton("Choose message…")
@@ -883,7 +681,6 @@ class App(QMainWindow):
         self.create_button.setEnabled(False)
         self.create_button.clicked.connect(self.create_selected_project)
         buttons.addWidget(self.create_button)
-<<<<<<< HEAD
         project_layout.addLayout(buttons)
 
         self.status = QLabel("Ready")
@@ -891,13 +688,6 @@ class App(QMainWindow):
         project_layout.addWidget(self.status)
         self.tabs.addTab(project_tab, "Create project")
         self.tabs.addTab(self.settings_tab, "Settings")
-=======
-        layout.addLayout(buttons)
-
-        self.status = QLabel("Ready")
-        self.status.setWordWrap(True)
-        layout.addWidget(self.status)
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
 
     def choose_message(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
@@ -916,7 +706,6 @@ class App(QMainWindow):
             return
         self.select_message(paths[0])
 
-<<<<<<< HEAD
     def handle_message_payload_dropped(self, filename: str, content: bytes) -> None:
         self.clear_selection()
         self.message_payload = (filename, content)
@@ -936,16 +725,6 @@ class App(QMainWindow):
             self.status.setText("Choose an Outlook .msg or .eml message.")
             return
         if not message_path.is_file():
-=======
-    def select_message(self, filename: str) -> None:
-        message_path = Path(filename)
-        if message_path.suffix.casefold() not in {".msg", ".eml"}:
-            self.clear_selection()
-            self.status.setText("Choose an Outlook .msg or .eml message.")
-            return
-        if not message_path.is_file():
-            self.clear_selection()
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
             self.status.setText(f"Message file not found: {message_path}")
             return
 
@@ -957,25 +736,17 @@ class App(QMainWindow):
 
     def clear_selection(self) -> None:
         self.message_path = None
-<<<<<<< HEAD
         self.message_payload = None
-=======
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
         self.selected_message.setText("No valid message selected")
         self.create_button.setEnabled(False)
 
     def create_selected_project(self) -> None:
-<<<<<<< HEAD
         if self.message_path is None and self.message_payload is None:
-=======
-        if self.message_path is None:
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
             return
 
         self.choose_button.setEnabled(False)
         self.create_button.setEnabled(False)
         self.drop_area.setEnabled(False)
-<<<<<<< HEAD
         self.extract_attachments_checkbox.setEnabled(False)
         self.tabs.setEnabled(False)
         self.status.setText("Creating project…")
@@ -991,13 +762,6 @@ class App(QMainWindow):
         self.worker.attachment_processing_finished.connect(
             self.attachment_processing_finished
         )
-=======
-        self.status.setText("Creating project…")
-
-        self.worker = ProjectCreationWorker(self.message_path)
-        self.worker.project_created.connect(self.project_created)
-        self.worker.creation_failed.connect(self.creation_failed)
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
         self.worker.finished.connect(self.creation_finished)
         self.worker.start()
 
@@ -1017,12 +781,7 @@ class App(QMainWindow):
             worker.complete_order_selection(selection)
 
     def project_created(self, folder: str) -> None:
-<<<<<<< HEAD
         self.clear_selection()
-=======
-        self.message_path = None
-        self.selected_message.setText("No message selected")
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
         self.status.setStyleSheet("color: #247a3c;")
         self.status.setText(f"Project created: {folder}")
 
@@ -1030,27 +789,20 @@ class App(QMainWindow):
         self.status.setStyleSheet("color: #b42318;")
         self.status.setText(f"Could not create project: {error}")
 
-<<<<<<< HEAD
     def attachment_processing_finished(self, success: bool, message: str) -> None:
         color = "#247a3c" if success else "#b42318"
         self.status.setStyleSheet(f"color: {color};")
         self.status.setText(message)
 
-=======
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
     def creation_finished(self) -> None:
         self.worker = None
         self.choose_button.setEnabled(True)
         self.drop_area.setEnabled(True)
-<<<<<<< HEAD
         self.extract_attachments_checkbox.setEnabled(True)
         self.tabs.setEnabled(True)
         self.create_button.setEnabled(
             self.message_path is not None or self.message_payload is not None
         )
-=======
-        self.create_button.setEnabled(self.message_path is not None)
->>>>>>> f61f20a (Add GUI for project creation from Outlook messages and update dependencies)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.worker is not None and self.worker.isRunning():
