@@ -18,6 +18,7 @@ import extract_msg
 
 
 SETTINGS_FILE = Path(__file__).with_name("settings.json")
+CLIENTS_FILE = Path(__file__).with_name("clients.json")
 PROJECT_ID_PATTERN = re.compile(r"^\s*(\d{7})(?!\d)")
 DIMENSION_PATTERN = re.compile(
     r"(?<!\w)\d+(?:[.,]\d+)?\s*[x×]\s*\d+(?:[.,]\d+)?",
@@ -114,6 +115,23 @@ def load_settings(settings_path: Path = SETTINGS_FILE) -> dict[str, object]:
         raise ValueError(f"Settings file '{settings_path}' must contain a JSON object.")
     settings = cast(dict[str, object], settings)
 
+    try:
+        client_settings: object = json.loads(CLIENTS_FILE.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ValueError(
+            f"Could not read clients file '{CLIENTS_FILE}': {error}"
+        ) from error
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"Invalid JSON in clients file '{CLIENTS_FILE}': {error}"
+        ) from error
+
+    if not isinstance(client_settings, dict):
+        raise ValueError(
+            f"Clients file '{CLIENTS_FILE}' must contain a JSON object."
+        )
+    client_settings = cast(dict[str, object], client_settings)
+
     if "working_folder" not in settings and "destination_folder" in settings:
         settings["working_folder"] = settings["destination_folder"]
     required = ("template_folder", "working_folder")
@@ -162,9 +180,9 @@ def load_settings(settings_path: Path = SETTINGS_FILE) -> dict[str, object]:
     if not isinstance(extract_saved_archives, bool):
         raise ValueError("Setting 'extract_saved_archives' must be true or false.")
 
-    client_names_value = settings.get("client_names", {})
+    client_names_value = client_settings.get("client_names", {})
     if not isinstance(client_names_value, dict):
-        raise ValueError("Setting 'client_names' must be a JSON object.")
+        raise ValueError("Setting 'client_names' in clients.json must be a JSON object.")
 
     client_names: dict[str, str] = {}
     for source, destination in cast(dict[object, object], client_names_value).items():
@@ -179,9 +197,11 @@ def load_settings(settings_path: Path = SETTINGS_FILE) -> dict[str, object]:
             )
         client_names[source.strip()] = destination.strip()
 
-    client_name_exceptions_value = settings.get("client_name_exceptions", {})
+    client_name_exceptions_value = client_settings.get("client_name_exceptions", {})
     if not isinstance(client_name_exceptions_value, dict):
-        raise ValueError("Setting 'client_name_exceptions' must be a JSON object.")
+        raise ValueError(
+            "Setting 'client_name_exceptions' in clients.json must be a JSON object."
+        )
 
     starts_with_value = cast(dict[object, object], client_name_exceptions_value).get(
         "starts_with", {}
@@ -205,9 +225,11 @@ def load_settings(settings_path: Path = SETTINGS_FILE) -> dict[str, object]:
             )
         starts_with[source.strip()] = destination.strip()
 
-    client_name_suffixes_value = settings.get("client_name_suffixes", [])
+    client_name_suffixes_value = client_settings.get("client_name_suffixes", [])
     if not isinstance(client_name_suffixes_value, list):
-        raise ValueError("Setting 'client_name_suffixes' must be a JSON array.")
+        raise ValueError(
+            "Setting 'client_name_suffixes' in clients.json must be a JSON array."
+        )
 
     client_name_suffixes: list[str] = []
     for suffix in cast(list[object], client_name_suffixes_value):

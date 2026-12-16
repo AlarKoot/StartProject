@@ -108,6 +108,8 @@ The GUI's logging checkbox updates the Eskaro FTP site's logging option.
 `open_after_processing` controls whether the output folder opens when processing
 finishes. `open_after_processing_path` can refer to `save_attachments_path`;
 that configured project-relative folder is then opened.
+Client name mappings, suffixes, and `client_name_exceptions` used for suggested
+project folder names are stored separately in `src/start_project/clients.json`.
 
 FTP site settings are stored in `src/start_project/ftp_list.json`, grouped by
 customer/site name. The existing connection is under `Eskaro`; add other

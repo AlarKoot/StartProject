@@ -357,7 +357,6 @@ def test_settings_tab_updates_editable_settings_and_preserves_other_values(
         "message_subfolder": "__",
         "download_file_types": [".pdf"],
         "logging": "On",
-        "client_names": {"Example": "example"},
     }
     settings_path.write_text(json.dumps(original_settings), encoding="utf-8")
     tab = SettingsTab(settings_path, ftp_settings_path)
@@ -408,7 +407,8 @@ def test_settings_tab_updates_editable_settings_and_preserves_other_values(
     saved_ftp_settings = json.loads(ftp_settings_path.read_text(encoding="utf-8"))
     assert saved_ftp_settings["Eskaro"]["logging"] == "Off"
     assert saved_ftp_settings["OtherCustomer"]["logging"] == "Off"
-    assert saved_settings["client_names"] == {"Example": "example"}
+    assert "client_names" not in saved_settings
+    assert "client_name_exceptions" not in saved_settings
     assert not list(tmp_path.glob(".settings.json.*.tmp"))
     assert not list(tmp_path.glob(".ftp_list.json.*.tmp"))
     reloaded_tab = SettingsTab(settings_path, ftp_settings_path)
