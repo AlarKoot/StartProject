@@ -216,6 +216,47 @@ def test_load_settings_uses_save_attachment_types_as_the_single_setting(
     assert "download_file_types" not in settings
 
 
+def test_load_settings_reads_client_names_from_clients_file(
+    tmp_path: Path,
+) -> None:
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "template_folder": str(tmp_path),
+                "working_folder": str(tmp_path),
+                "save_message_path": "messages",
+            }
+        ),
+        encoding="utf-8",
+    )
+    clients_path = tmp_path / "clients.json"
+    clients_path.write_text(
+        json.dumps(
+            {
+                "client_names": {" Example company ": " Alias "},
+                "client_name_exceptions": {
+                    "starts_with": {" alias ": "Final name"}
+                },
+                "client_name_suffixes": [" Ltd "],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with patch.object(start_project, "CLIENTS_FILE", clients_path):
+        settings = start_project.load_settings(settings_path)
+
+    assert settings["client_names"] == {"Example company": "Alias"}
+    assert settings["client_name_exceptions"] == {
+        "starts_with": {"alias": "Final name"}
+    }
+    assert settings["client_name_suffixes"] == ["Ltd"]
+    assert start_project.project_folder_name_from_settings(
+        "1234567 - Example company", settings
+    ) == "1234567 finalname"
+
+
 def test_load_settings_prefers_save_message_path_and_normalizes_legacy_key(
     tmp_path: Path,
 ) -> None:

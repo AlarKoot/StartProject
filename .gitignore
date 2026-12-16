@@ -16,3 +16,4 @@ htmlcov/
 *.egg-info/
 build/
 dist/
+src/start_project/settings.json
