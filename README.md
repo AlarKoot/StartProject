@@ -110,6 +110,9 @@ finishes. `open_after_processing_path` can refer to `save_attachments_path`;
 that configured project-relative folder is then opened.
 Client name mappings, suffixes, and `client_name_exceptions` used for suggested
 project folder names are stored separately in `src/start_project/clients.json`.
+Each `client_names` source is a case-insensitive regular expression matched at
+the start of the client name; a match cannot end in the middle of an alphanumeric
+word.
 
 FTP site settings are stored in `src/start_project/ftp_list.json`, grouped by
 customer/site name. The existing connection is under `Eskaro`; add other

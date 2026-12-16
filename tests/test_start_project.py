@@ -234,7 +234,9 @@ def test_load_settings_reads_client_names_from_clients_file(
     clients_path.write_text(
         json.dumps(
             {
-                "client_names": {" Example company ": " Alias "},
+                "client_names": {
+                    r" Example\s+(?:company|corporation) ": " Alias "
+                },
                 "client_name_exceptions": {
                     "starts_with": {" alias ": "Final name"}
                 },
@@ -247,14 +249,19 @@ def test_load_settings_reads_client_names_from_clients_file(
     with patch.object(start_project, "CLIENTS_FILE", clients_path):
         settings = start_project.load_settings(settings_path)
 
-    assert settings["client_names"] == {"Example company": "Alias"}
+    assert settings["client_names"] == {
+        r"Example\s+(?:company|corporation)": "Alias"
+    }
     assert settings["client_name_exceptions"] == {
         "starts_with": {"alias": "Final name"}
     }
     assert settings["client_name_suffixes"] == ["Ltd"]
     assert start_project.project_folder_name_from_settings(
-        "1234567 - Example company", settings
+        "1234567 - Example corporation order", settings
     ) == "1234567 finalname"
+    assert start_project.project_folder_name_from_settings(
+        "1234567 - Example corporations", settings
+    ) == "1234567 examplecorporations"
 
 
 def test_load_settings_prefers_save_message_path_and_normalizes_legacy_key(
